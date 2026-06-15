@@ -15,6 +15,7 @@ public sealed class SyncScheduler : BackgroundService
     private readonly WebSocketBroadcaster _broadcaster;
     private readonly StorageConfig _storageConfig;
     private readonly FreeBusySinkService _freeBusySink;
+    private readonly AuthenticationGate _authGate;
     private readonly ILogger<SyncScheduler> _logger;
     private readonly ILoggerFactory _loggerFactory;
     private readonly TimeSpan _interval;
@@ -27,6 +28,7 @@ public sealed class SyncScheduler : BackgroundService
         WebSocketBroadcaster broadcaster,
         PimConfig config,
         FreeBusySinkService freeBusySink,
+        AuthenticationGate authGate,
         ILogger<SyncScheduler> logger,
         ILoggerFactory loggerFactory)
     {
@@ -37,6 +39,7 @@ public sealed class SyncScheduler : BackgroundService
         _broadcaster = broadcaster;
         _storageConfig = config.Storage;
         _freeBusySink = freeBusySink;
+        _authGate = authGate;
         _logger = logger;
         _loggerFactory = loggerFactory;
         _interval = TimeSpan.FromMinutes(5);
@@ -45,6 +48,17 @@ public sealed class SyncScheduler : BackgroundService
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         _logger.LogInformation("Sync scheduler started, interval: {Interval}", _interval);
+
+        // Wait for the initial authentication pass so the first cycle never touches a
+        // provider before it has authenticated (e.g. the CalDAV free/busy sink).
+        try
+        {
+            await _authGate.WaitAsync().WaitAsync(stoppingToken);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
 
         // Run initial sync immediately
         await RunSyncCycleAsync(stoppingToken);

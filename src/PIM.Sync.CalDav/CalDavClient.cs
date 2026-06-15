@@ -151,6 +151,15 @@ public sealed class CalDavClient
         var request = new HttpRequestMessage(HttpMethod.Delete, url);
 
         var response = await _httpClient.SendAsync(request, ct);
+
+        // A 404 means the event is already gone — that is the post-condition we want,
+        // so treat DELETE as idempotent rather than failing on stale shadow entries.
+        if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
+        {
+            _logger.LogDebug("DELETE event at {Href}: already absent (404)", href);
+            return;
+        }
+
         response.EnsureSuccessStatusCode();
 
         _logger.LogDebug("DELETE event at {Href}", href);

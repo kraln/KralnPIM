@@ -76,6 +76,8 @@ public class ProviderRegistry
         var accountIds = _mailProviders.Keys.Union(_calendarProviders.Keys).ToList();
         var tasks = accountIds.Select(id => AuthenticateAccountAsync(id, statusTracker, ct));
         await Task.WhenAll(tasks);
+
+        await AuthenticateSinksAsync(statusTracker, ct);
     }
 
     private async Task AuthenticateAccountAsync(
@@ -93,7 +95,10 @@ public class ProviderRegistry
                 await AuthenticateOneAsync(accountId, "calendar", provider.AuthenticateAsync, statusTracker, ct);
             }
         }
+    }
 
+    private async Task AuthenticateSinksAsync(AccountStatusTracker statusTracker, CancellationToken ct)
+    {
         // Sink providers that aren't shared with _calendarProviders (CalDav sinks) still need auth.
         foreach (var sink in _sinkProviders.Values)
         {
