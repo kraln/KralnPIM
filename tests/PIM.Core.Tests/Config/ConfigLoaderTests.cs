@@ -84,6 +84,16 @@ public class ConfigLoaderTests
     }
 
     [Fact]
+    public void Load_FreebusyIgnoreAllDayFlag_ParsedOnPerCalendarBasis()
+    {
+        var config = ConfigLoader.Load(GetTestConfigPath("valid_freebusy_sink.yaml"));
+
+        var calendars = config.Accounts.Single().Calendars!;
+        Assert.Null(calendars.Single(c => c.Id == "personal").FreebusyIgnoreAllDay);
+        Assert.True(calendars.Single(c => c.Id == "planning").FreebusyIgnoreAllDay);
+    }
+
+    [Fact]
     public void Load_MissingFile_Throws()
     {
         Assert.ThrowsAny<IOException>(() =>

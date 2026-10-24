@@ -75,7 +75,8 @@ public static class ConfigLoader
             ParseCalendarType(c.Type),
             c.Url,
             c.Color,
-            c.FreebusySink
+            c.FreebusySink,
+            c.FreebusyIgnoreAllDay
         )).ToList();
 
         return new AccountConfig(
@@ -238,6 +239,7 @@ public static class ConfigLoader
         public string? Url { get; set; }
         public string? Color { get; set; }
         public bool? FreebusySink { get; set; }
+        public bool? FreebusyIgnoreAllDay { get; set; }
     }
 
     private sealed class UiDto

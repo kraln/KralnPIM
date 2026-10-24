@@ -470,6 +470,7 @@ internal sealed partial class AccountWizardView : View
                 return;
             }
 
+            var priorById = _calendars.ToDictionary(c => c.Id);
             _calendars.Clear();
             var calType = _accountType switch
             {
@@ -481,7 +482,9 @@ internal sealed partial class AccountWizardView : View
                 _calendars.Add(new CalendarSourceConfig(
                     cal.Id, calType, cal.Url,
                     Color: null,
-                    FreebusySink: cal.IsSink ? true : null));
+                    FreebusySink: cal.IsSink ? true : null,
+                    FreebusyIgnoreAllDay: cal.IsSink && priorById.TryGetValue(cal.Id, out var prior)
+                        ? prior.FreebusyIgnoreAllDay : null));
 
             SaveAccount();
             SavePasswordToDb();

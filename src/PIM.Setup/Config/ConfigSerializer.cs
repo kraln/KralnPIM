@@ -97,6 +97,7 @@ public static class ConfigSerializer
             Type = FormatCalendarType(c.Type),
             Url = c.Url,
             FreebusySink = c.FreebusySink,
+            FreebusyIgnoreAllDay = c.FreebusyIgnoreAllDay,
         }).ToList(),
         IgnoreSslErrors = account.IgnoreSslErrors,
         CalDavUrl = account.CalDavUrl,
@@ -216,6 +217,9 @@ internal sealed class CalendarDto
 
     [YamlMember(Order = 3)]
     public bool? FreebusySink { get; set; }
+
+    [YamlMember(Order = 4)]
+    public bool? FreebusyIgnoreAllDay { get; set; }
 }
 
 internal sealed class UiDto
