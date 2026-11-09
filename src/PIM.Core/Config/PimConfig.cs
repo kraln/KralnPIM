@@ -44,7 +44,8 @@ public sealed record CalendarSourceConfig(
     string? Url,
     string? Color = null,
     bool? FreebusySink = null,
-    bool? FreebusyIgnoreAllDay = null
+    bool? FreebusyIgnoreAllDay = null,
+    string? FreebusyTitle = null
 );
 
 public sealed record UiConfig(

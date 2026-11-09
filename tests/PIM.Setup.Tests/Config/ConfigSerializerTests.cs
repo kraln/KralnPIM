@@ -75,7 +75,7 @@ public class ConfigSerializerTests
                     [
                         new CalendarSourceConfig("home", CalendarType.CalDav, "https://cal.example.com/home.ics"),
                         new CalendarSourceConfig("busy", CalendarType.CalDav, "https://cal.example.com/busy.ics",
-                            FreebusySink: true, FreebusyIgnoreAllDay: true),
+                            FreebusySink: true, FreebusyIgnoreAllDay: true, FreebusyTitle: "Jeff busy"),
                     ],
                     IgnoreSslErrors: true),
             ],
@@ -124,6 +124,8 @@ public class ConfigSerializerTests
             Assert.Null(caldav.Calendars[0].FreebusyIgnoreAllDay);
             Assert.True(caldav.Calendars[1].FreebusySink);
             Assert.True(caldav.Calendars[1].FreebusyIgnoreAllDay);
+            Assert.Null(caldav.Calendars[0].FreebusyTitle);
+            Assert.Equal("Jeff busy", caldav.Calendars[1].FreebusyTitle);
             Assert.True(caldav.IgnoreSslErrors);
 
             // Settings

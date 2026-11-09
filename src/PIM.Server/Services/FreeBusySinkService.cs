@@ -1,11 +1,7 @@
-using System.Security.Cryptography;
-using System.Text;
-using System.Text.Json;
 using PIM.Core.Config;
 using PIM.Core.Data;
 using PIM.Core.Models;
 using PIM.Core.Providers;
-using PIM.Server.Models;
 using PIM.Server.Registration;
 
 namespace PIM.Server.Services;
@@ -16,23 +12,23 @@ public sealed class FreeBusySinkService
 
     private readonly ProviderRegistry _registry;
     private readonly ICalendarRepository _calendarRepo;
-    private readonly ISyncStateRepository _syncStateRepo;
     private readonly StorageConfig _storageConfig;
     private readonly UiConfig _uiConfig;
+    private readonly TimeProvider _timeProvider;
     private readonly ILogger<FreeBusySinkService> _logger;
 
     public FreeBusySinkService(
         ProviderRegistry registry,
         ICalendarRepository calendarRepo,
-        ISyncStateRepository syncStateRepo,
         PimConfig config,
+        TimeProvider timeProvider,
         ILogger<FreeBusySinkService> logger)
     {
         _registry = registry;
         _calendarRepo = calendarRepo;
-        _syncStateRepo = syncStateRepo;
         _storageConfig = config.Storage;
         _uiConfig = config.Ui;
+        _timeProvider = timeProvider;
         _logger = logger;
     }
 
@@ -42,10 +38,15 @@ public sealed class FreeBusySinkService
         if (sinks.Count == 0)
             return;
 
-        var rangeStart = DateTimeOffset.UtcNow.AddMonths(-_storageConfig.BufferMonthsBack);
-        var rangeEnd = DateTimeOffset.UtcNow.AddMonths(_storageConfig.BufferMonthsForward);
+        var localTz = ResolveTimezone(_uiConfig.TimezonePrimary);
+        var now = _timeProvider.GetUtcNow();
 
-        var allEvents = await _calendarRepo.GetEventsInRangeAsync(rangeStart, rangeEnd, accountId: null, ct);
+        // Past blocks stay as they are. The sink only maintains blocks from the start of today.
+        var nowLocal = TimeZoneInfo.ConvertTime(now, localTz);
+        var windowStart = new DateTimeOffset(nowLocal.Date, nowLocal.Offset).ToUniversalTime();
+        var windowEnd = now.AddMonths(_storageConfig.BufferMonthsForward);
+
+        var allEvents = await _calendarRepo.GetEventsInRangeAsync(windowStart, windowEnd, accountId: null, ct);
 
         var sinkKeys = sinks.Select(s => (s.AccountId, s.CalendarId)).ToHashSet();
         var sourceEvents = allEvents
@@ -54,89 +55,78 @@ public sealed class FreeBusySinkService
             .Where(e => !sinkKeys.Contains((e.AccountId, e.CalendarId)))
             .ToList();
 
-        var localTz = ResolveTimezone(_uiConfig.TimezonePrimary);
-
         foreach (var sink in sinks)
         {
             try
             {
                 var source = sink.IgnoreAllDay ? sourceEvents.Where(e => !e.IsAllDay) : sourceEvents;
-                var blocks = Coalesce(source, localTz);
-                var hash = HashBlocks(blocks);
-                await RefreshSinkAsync(sink, blocks, hash, ct);
+                var desired = Coalesce(source, localTz);
+                await ReconcileSinkAsync(sink, desired, windowStart, windowEnd, ct);
             }
             catch (ReauthorizationRequiredException)
             {
                 _logger.LogWarning("Skipping free/busy sink {AccountId}/{CalendarId}: re-authorization required",
                     sink.AccountId, sink.CalendarId);
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            catch (Exception ex) when (!ct.IsCancellationRequested)
             {
+                // An HTTP timeout surfaces as TaskCanceledException. It is a failure of this
+                // sink only, so it must not stop the refresh of the other sinks.
                 _logger.LogError(ex, "Failed to refresh free/busy sink {AccountId}/{CalendarId}",
                     sink.AccountId, sink.CalendarId);
             }
         }
     }
 
-    private async Task RefreshSinkAsync(SinkInfo sink, List<BusyBlock> blocks, string desiredHash, CancellationToken ct)
+    private async Task ReconcileSinkAsync(
+        SinkInfo sink, List<BusyBlock> desired, DateTimeOffset windowStart, DateTimeOffset windowEnd, CancellationToken ct)
     {
-        var resourceType = $"freebusy-sink:{sink.CalendarId}";
-        var (_, shadowJson) = await _syncStateRepo.GetAsync(sink.AccountId, resourceType, ct);
+        var existing = await sink.Provider.ListBlocksAsync(sink.CalendarId, windowStart, windowEnd, ct);
+        var plan = PlanReconcile(desired, sink.Title, existing);
 
-        FreeBusyShadow? shadow = null;
-        if (!string.IsNullOrEmpty(shadowJson))
+        if (plan.ToDelete.Count == 0 && plan.ToCreate.Count == 0)
         {
-            try { shadow = JsonSerializer.Deserialize(shadowJson, ServerJsonContext.Default.FreeBusyShadow); }
-            catch (JsonException ex) { _logger.LogWarning(ex, "Corrupt free/busy shadow for {AccountId}/{CalendarId}, treating as empty", sink.AccountId, sink.CalendarId); }
-        }
-
-        if (shadow is not null && shadow.Hash == desiredHash)
-        {
-            _logger.LogDebug("Free/busy sink {AccountId}/{CalendarId} unchanged ({Blocks} blocks), skipping",
-                sink.AccountId, sink.CalendarId, blocks.Count);
+            _logger.LogDebug("Free/busy sink {AccountId}/{CalendarId} unchanged ({Blocks} blocks)",
+                sink.AccountId, sink.CalendarId, desired.Count);
             return;
         }
 
-        if (shadow is not null)
+        foreach (var eventId in plan.ToDelete)
+            await sink.Provider.DeleteBlockAsync(sink.CalendarId, eventId, ct);
+
+        foreach (var block in plan.ToCreate)
+            await sink.Provider.CreateBlockAsync(sink.CalendarId, block, sink.Title, ct);
+
+        _logger.LogInformation(
+            "Refreshed free/busy sink {AccountId}/{CalendarId}: {Created} created, {Deleted} deleted, {Kept} unchanged",
+            sink.AccountId, sink.CalendarId, plan.ToCreate.Count, plan.ToDelete.Count,
+            desired.Count - plan.ToCreate.Count);
+    }
+
+    internal sealed record ReconcilePlan(List<string> ToDelete, List<BusyBlock> ToCreate);
+
+    /// Keeps each marked event that still matches a desired block, sits where its marker says
+    /// and holds the configured title. Deletes the rest: stale blocks, duplicates, edited blocks
+    /// and unreadable markers.
+    internal static ReconcilePlan PlanReconcile(IReadOnlyList<BusyBlock> desired, string title, IReadOnlyList<SinkBlock> existing)
+    {
+        var missing = desired.ToHashSet();
+        var toDelete = new List<string>();
+
+        foreach (var block in existing)
         {
-            foreach (var oldId in shadow.EventIds)
-            {
-                try { await sink.Provider.DeleteEventAsync(oldId, ct); }
-                catch (Exception ex) when (ex is not OperationCanceledException and not ReauthorizationRequiredException)
-                {
-                    _logger.LogWarning(ex, "Failed to delete stale free/busy event {EventId} on {AccountId}/{CalendarId}",
-                        oldId, sink.AccountId, sink.CalendarId);
-                }
-            }
+            var keep = block.Marked is not null
+                && block.Start == block.Marked.Start
+                && block.End == block.Marked.End
+                && block.Title == title
+                && missing.Remove(block.Marked);
+
+            if (!keep)
+                toDelete.Add(block.EventId);
         }
 
-        var newIds = new List<string>(blocks.Count);
-        foreach (var block in blocks)
-        {
-            var evt = new CalendarEvent(
-                EventId: Guid.NewGuid().ToString("N"),
-                AccountId: sink.AccountId,
-                CalendarId: sink.CalendarId,
-                Summary: "Busy",
-                Description: null,
-                Start: block.Start,
-                End: block.End,
-                IsAllDay: false,
-                Location: null,
-                Invitees: [],
-                RecurrenceRule: null,
-                Status: EventStatus.Confirmed);
-
-            var assignedId = await sink.Provider.CreateEventAsync(evt, ct);
-            newIds.Add(assignedId);
-        }
-
-        var newShadow = new FreeBusyShadow(desiredHash, newIds);
-        var newJson = JsonSerializer.Serialize(newShadow, ServerJsonContext.Default.FreeBusyShadow);
-        await _syncStateRepo.SetAsync(sink.AccountId, resourceType, DateTimeOffset.UtcNow, newJson, ct);
-
-        _logger.LogInformation("Refreshed free/busy sink {AccountId}/{CalendarId}: {Blocks} busy blocks",
-            sink.AccountId, sink.CalendarId, blocks.Count);
+        var toCreate = desired.Where(missing.Contains).ToList();
+        return new ReconcilePlan(toDelete, toCreate);
     }
 
     internal static List<BusyBlock> Coalesce(IEnumerable<CalendarEvent> events, TimeZoneInfo localTz)
@@ -165,7 +155,7 @@ public sealed class FreeBusySinkService
     private static (DateTimeOffset Start, DateTimeOffset End) ToInterval(CalendarEvent evt, TimeZoneInfo localTz)
     {
         if (!evt.IsAllDay)
-            return (evt.Start, evt.End);
+            return (ToWholeUtcSecond(evt.Start), ToWholeUtcSecond(evt.End));
 
         // All-day events: render in the user's primary timezone.
         var startLocal = TimeZoneInfo.ConvertTime(evt.Start, localTz);
@@ -174,21 +164,15 @@ public sealed class FreeBusySinkService
         var endMidnight = new DateTimeOffset(endLocal.Year, endLocal.Month, endLocal.Day, 0, 0, 0, endLocal.Offset);
         if (endMidnight <= startMidnight)
             endMidnight = startMidnight.AddDays(1);
-        return (startMidnight, endMidnight);
+        return (ToWholeUtcSecond(startMidnight), ToWholeUtcSecond(endMidnight));
     }
 
-    internal static string HashBlocks(IReadOnlyList<BusyBlock> blocks)
+    // Providers store whole seconds. A block that holds sub-second precision would never
+    // match its own copy on the server and would be rewritten on every refresh.
+    private static DateTimeOffset ToWholeUtcSecond(DateTimeOffset value)
     {
-        var sb = new StringBuilder();
-        foreach (var b in blocks)
-        {
-            sb.Append(b.Start.UtcTicks);
-            sb.Append('-');
-            sb.Append(b.End.UtcTicks);
-            sb.Append('|');
-        }
-        var bytes = SHA256.HashData(Encoding.UTF8.GetBytes(sb.ToString()));
-        return Convert.ToHexString(bytes, 0, 16);
+        var utc = value.ToUniversalTime();
+        return new DateTimeOffset(utc.Ticks - utc.Ticks % TimeSpan.TicksPerSecond, TimeSpan.Zero);
     }
 
     private TimeZoneInfo ResolveTimezone(string id)
@@ -200,6 +184,4 @@ public sealed class FreeBusySinkService
             return TimeZoneInfo.Utc;
         }
     }
-
-    public sealed record BusyBlock(DateTimeOffset Start, DateTimeOffset End);
 }

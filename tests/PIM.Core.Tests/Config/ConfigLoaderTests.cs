@@ -94,6 +94,16 @@ public class ConfigLoaderTests
     }
 
     [Fact]
+    public void Load_FreebusyTitle_ParsedOnPerCalendarBasis()
+    {
+        var config = ConfigLoader.Load(GetTestConfigPath("valid_freebusy_sink.yaml"));
+
+        var calendars = config.Accounts[0].Calendars!;
+        Assert.Null(calendars.Single(c => c.Id == "personal").FreebusyTitle);
+        Assert.Equal("Jeff busy", calendars.Single(c => c.Id == "planning").FreebusyTitle);
+    }
+
+    [Fact]
     public void Load_MissingFile_Throws()
     {
         Assert.ThrowsAny<IOException>(() =>
@@ -180,6 +190,14 @@ public class ConfigLoaderTests
         var ex = Assert.Throws<ConfigValidationException>(() =>
             ConfigLoader.LoadFromString("{}"));
         Assert.Contains(ex.Errors, e => e.Contains("At least one account"));
+    }
+
+    [Fact]
+    public void Load_EventKitSink_ThrowsValidation()
+    {
+        var ex = Assert.Throws<ConfigValidationException>(() =>
+            ConfigLoader.Load(GetTestConfigPath("invalid_eventkit_sink.yaml")));
+        Assert.Contains(ex.Errors, e => e.Contains("cannot be a free/busy sink"));
     }
 
     [Fact]

@@ -158,8 +158,9 @@ public sealed record CalendarSourceConfig(
     CalendarType Type,         // enum: CalDav, Google, Office365
     string? Url,
     string? Color = null,
-    bool? FreebusySink = null,         // true → daemon overwrites this calendar with an aggregated busy/free view (see H.7)
-    bool? FreebusyIgnoreAllDay = null  // sink-only: exclude all-day events from this sink's aggregation
+    bool? FreebusySink = null,         // true → daemon writes an aggregated busy/free view into this calendar (see H.7)
+    bool? FreebusyIgnoreAllDay = null, // sink-only: exclude all-day events from this sink's aggregation
+    string? FreebusyTitle = null       // sink-only: title of each busy block; default "Busy"
 );
 ```
 
@@ -771,8 +772,8 @@ Connect to `ws://127.0.0.1:9401/ws`. Server pushes JSON events:
 - On each tick per account:
   1. Call `IMailProvider.SyncMailAsync()` → upsert results to DB → push WebSocket event.
   2. Call `ICalendarProvider.SyncEventsAsync()` → upsert results to DB → push WebSocket event.
-  3. Refresh any free/busy sinks (see H.7).
-  4. Call `PurgeOlderThanAsync()` on repos to trim the buffer window.
+  3. Call `PurgeOlderThanAsync()` on repos to trim the buffer window.
+- After every account has synced, refresh each free/busy sink one time (see H.7).
 - Handle auth failures by logging an error and marking the account as offline (push `status.change`).
 - Handle network failures with retry (3 attempts with exponential backoff), then mark offline.
 
@@ -793,17 +794,32 @@ Connect to `ws://127.0.0.1:9401/ws`. Server pushes JSON events:
 
 #### H.7 Free/Busy Sink
 
-A **sink** is a calendar flagged with `freebusy_sink: true` in config. The daemon treats it not as a source of events to read, but as a destination it overwrites with an anonymized busy/free view aggregated from every other calendar.
+A **sink** is a calendar flagged with `freebusy_sink: true` in config. The daemon writes an anonymized busy/free view, aggregated from every other calendar, into the sink. The sink can be a dedicated calendar or a shared one, for example a family calendar. The daemon never changes an event that it did not write.
+
+**Markers.** Each block that the daemon writes carries a marker. The marker value records the block boundaries as `yyyyMMddTHHmmssZ/yyyyMMddTHHmmssZ` in UTC.
+
+| Provider | Marker |
+|---|---|
+| Office 365 (Graph) | `transactionId` set to `kralnpim-fb:<marker>:<unique suffix>`. Outlook does not show it. Outlook.com group calendars drop extended properties from new events, but keep `transactionId`. Graph cannot filter on it, so the sink lists the window and filters on the client. |
+| Google | Private extended property `kralnpimFreeBusy`. |
+| CalDAV | Property `X-KRALNPIM-FREEBUSY`. The resource name starts with `kralnpim-fb-`. |
+
+EventKit is read-only and cannot be a sink. A provider that can hold a sink implements `IFreeBusySink`.
+
+**Sync.** Calendar sync drops every marked event, so a block is never a source and never appears in the TUI. A sink calendar is also synced, so its other events stay visible.
 
 On each sink refresh:
 
-1. **Gather.** Read all events in the buffer window (`buffer_months_back` … `buffer_months_forward`) across every account.
-2. **Filter.** Drop cancelled events, events that are themselves on a sink calendar (so sinks never feed each other), and events whose `Transparency` is `Free`. A sink with `freebusy_ignore_all_day` additionally drops all-day events — useful when birthday or holiday calendars mark their events busy at the source, where per-event transparency cannot distinguish them.
-3. **Coalesce.** Sort the remaining intervals and merge them: overlapping intervals combine, and intervals separated by no more than a 5-minute bridge gap join into one block. All-day events expand to full local days in the primary timezone.
-4. **Diff.** Compute a SHA-256 hash over the block boundaries. A shadow record — the hash plus the IDs of the events last created on the sink — is persisted via `ISyncStateRepository` under `freebusy-sink:{calendarId}`. If the hash is unchanged, the refresh is a no-op (no provider calls).
-5. **Rewrite.** On a hash change, delete the previously created events (by the IDs in the shadow), create one opaque `"Busy"` event per block (no title detail, description, location, or attendees), and store the new shadow.
+1. **Window.** The window starts at local midnight today, in the primary timezone, and ends `buffer_months_forward` after now. Past blocks stay as they are.
+2. **Gather.** Read all events in the window across every account.
+3. **Filter.** Drop cancelled events, events on any sink calendar, and events whose `Transparency` is `Free`. A sink with `freebusy_ignore_all_day` also drops all-day events. Use it when birthday or holiday calendars mark their events busy at the source, where transparency cannot tell them apart.
+4. **Coalesce.** Sort the remaining intervals and merge them. Overlapping intervals combine. Intervals separated by a gap of 5 minutes or less join into one block. All-day events expand to full local days in the primary timezone. Block boundaries are whole UTC seconds.
+5. **List.** Read the marked events in the window from the sink calendar.
+6. **Reconcile.** Keep each marked event whose marker matches a needed block and whose times still equal the marker. Delete every other marked event. This removes stale blocks, duplicates, blocks moved by hand and unreadable markers. Create each needed block that no kept event covers.
 
-The sink calendar must exist and be dedicated to this purpose — the daemon owns its contents and deletes the events it previously created. Created-event UIDs are not stable across refreshes.
+A block is an opaque event with no reminder, no description, no location and no attendees. Its title is `freebusy_title`, or `"Busy"` when the option is absent.
+
+The sink calendar itself holds the state. A refresh that stops part-way leaves marked events behind, and the next refresh reconciles them. An unchanged sink costs one list request and no writes. A failure in one sink, including an HTTP timeout, does not stop the refresh of the other sinks.
 
 **Transparency source.** `CalendarEvent.Transparency` (`Busy`/`Free`) is populated by each provider's mapper from its native free/busy field — iCal `TRANSP` (CalDAV), Google `transparency`, Graph `showAs`, EventKit availability. Only an explicitly-free value maps to `Free`; anything else (opaque, tentative, out-of-office, unknown, or absent) maps to `Busy`.
 
@@ -815,7 +831,7 @@ The sink calendar must exist and be dedicated to this purpose — the daemon own
 - [ ] Sync scheduler runs at the configured interval without drift or memory leaks.
 - [ ] An account going offline is detected, logged, and communicated via WebSocket within 30 seconds.
 - [ ] Write operations return 503 when the target account is offline.
-- [ ] A free/busy sink reflects busy blocks from all source calendars, excludes free events, and is a no-op when nothing changed.
+- [ ] A free/busy sink reflects busy blocks from all source calendars, excludes free events, makes no writes when nothing changed, and never changes an unmarked event.
 
 ---
 

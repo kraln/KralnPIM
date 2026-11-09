@@ -21,7 +21,14 @@ accounts:
     type: office365
     display_name: "Work (O365)"
     # Uses built-in OAuth credentials — no client_id/tenant_id needed
-    calendars: []
+    calendars:
+      # A free/busy sink can also be a shared calendar. The daemon writes
+      # marked blocks into it and never changes the other events, which
+      # stay visible but do not count as busy for any sink.
+      - id: "AAMkAGI2...family-calendar-id"
+        type: office365
+        freebusy_sink: true
+        freebusy_title: "John busy"
 
   - id: "my-radicale"
     type: caldav
@@ -35,10 +42,10 @@ accounts:
       - id: "family"
         type: caldav
         url: "https://radicale.example.com/user/family.ics"
-      # A free/busy sink: a dedicated, otherwise-empty calendar the daemon
-      # overwrites with anonymized "Busy" blocks aggregated from every other
-      # (non-sink) calendar across all accounts. Create the collection first
-      # (e.g. via MKCALENDAR); the daemon owns its contents thereafter.
+      # A free/busy sink: the daemon writes anonymized busy blocks, aggregated
+      # from every other (non-sink) calendar across all accounts, into this
+      # calendar. Each block carries a hidden marker; the daemon only changes
+      # marked blocks. Create the collection first (e.g. via MKCALENDAR).
       - id: "busyfree"
         type: caldav
         url: "https://radicale.example.com/user/busyfree/"
@@ -46,6 +53,8 @@ accounts:
         # Optional: exclude all-day events from this sink's aggregation. Useful
         # when birthday/holiday calendars mark their events busy at the source.
         # freebusy_ignore_all_day: true
+        # Optional: title of each block. Default "Busy".
+        # freebusy_title: "Busy"
 
 ui:
   timezone_primary: "America/New_York"

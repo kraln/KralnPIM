@@ -1,4 +1,5 @@
 using PIM.Core.Models;
+using PIM.Core.Providers;
 using GoogleEvent = Google.Apis.Calendar.v3.Data.Event;
 using GoogleEventDateTime = Google.Apis.Calendar.v3.Data.EventDateTime;
 using GoogleEventAttendee = Google.Apis.Calendar.v3.Data.EventAttendee;
@@ -7,6 +8,33 @@ namespace PIM.Sync.Google;
 
 public static class CalendarMapper
 {
+    internal const string FreeBusyMarkerKey = "kralnpimFreeBusy";
+
+    internal static string? GetFreeBusyMarker(GoogleEvent evt) =>
+        evt.ExtendedProperties?.Private__?.TryGetValue(FreeBusyMarkerKey, out var marker) == true ? marker : null;
+
+    public static GoogleEvent ToFreeBusyEvent(BusyBlock block, string title) => new()
+    {
+        Summary = title,
+        Status = "confirmed",
+        Transparency = "opaque",
+        Start = new GoogleEventDateTime { DateTimeDateTimeOffset = block.Start },
+        End = new GoogleEventDateTime { DateTimeDateTimeOffset = block.End },
+        Reminders = new GoogleEvent.RemindersData { UseDefault = false },
+        ExtendedProperties = new GoogleEvent.ExtendedPropertiesData
+        {
+            Private__ = new Dictionary<string, string> { [FreeBusyMarkerKey] = FreeBusyMarker.ToMarker(block) },
+        },
+    };
+
+    internal static SinkBlock ToSinkBlock(GoogleEvent evt)
+    {
+        var (start, isAllDay) = ParseStart(evt);
+        var end = ParseEnd(evt, isAllDay);
+        return new SinkBlock(evt.Id, start.ToUniversalTime(), end.ToUniversalTime(), evt.Summary ?? "",
+            FreeBusyMarker.Parse(GetFreeBusyMarker(evt)));
+    }
+
     public static CalendarEvent ToCalendarEvent(GoogleEvent evt, string accountId, string calendarId)
     {
         var (start, isAllDay) = ParseStart(evt);

@@ -484,7 +484,9 @@ internal sealed partial class AccountWizardView : View
                     Color: null,
                     FreebusySink: cal.IsSink ? true : null,
                     FreebusyIgnoreAllDay: cal.IsSink && priorById.TryGetValue(cal.Id, out var prior)
-                        ? prior.FreebusyIgnoreAllDay : null));
+                        ? prior.FreebusyIgnoreAllDay : null,
+                    FreebusyTitle: cal.IsSink && priorById.TryGetValue(cal.Id, out var priorTitle)
+                        ? priorTitle.FreebusyTitle : null));
 
             SaveAccount();
             SavePasswordToDb();

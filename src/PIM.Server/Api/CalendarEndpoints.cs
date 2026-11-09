@@ -34,10 +34,6 @@ internal static class CalendarEndpoints
             WebSocketBroadcaster broadcaster,
             CancellationToken ct) =>
         {
-            if (registry.IsSink(evt.AccountId, evt.CalendarId))
-                return Results.Json(new ErrorResponse($"Calendar '{evt.CalendarId}' is a free/busy sink and cannot accept manual events."),
-                    ServerJsonContext.Default.ErrorResponse, statusCode: 400);
-
             if (!tracker.IsOnline(evt.AccountId))
                 return Results.Json(new ErrorResponse($"Account '{evt.AccountId}' is offline."),
                     ServerJsonContext.Default.ErrorResponse, statusCode: 503);
@@ -63,10 +59,6 @@ internal static class CalendarEndpoints
             WebSocketBroadcaster broadcaster,
             CancellationToken ct) =>
         {
-            if (registry.IsSink(evt.AccountId, evt.CalendarId))
-                return Results.Json(new ErrorResponse($"Calendar '{evt.CalendarId}' is a free/busy sink and cannot accept manual events."),
-                    ServerJsonContext.Default.ErrorResponse, statusCode: 400);
-
             if (!tracker.IsOnline(evt.AccountId))
                 return Results.Json(new ErrorResponse($"Account '{evt.AccountId}' is offline."),
                     ServerJsonContext.Default.ErrorResponse, statusCode: 503);

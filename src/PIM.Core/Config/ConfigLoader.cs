@@ -76,7 +76,8 @@ public static class ConfigLoader
             c.Url,
             c.Color,
             c.FreebusySink,
-            c.FreebusyIgnoreAllDay
+            c.FreebusyIgnoreAllDay,
+            c.FreebusyTitle
         )).ToList();
 
         return new AccountConfig(
@@ -182,6 +183,8 @@ public static class ConfigLoader
                         errors.Add($"Account '{account.Id}': calendar 'id' is required.");
                     if (cal.Type == CalendarType.CalDav && string.IsNullOrWhiteSpace(cal.Url))
                         errors.Add($"Account '{account.Id}', calendar '{cal.Id}': 'url' is required for CalDAV calendars.");
+                    if (cal.Type == CalendarType.EventKit && cal.FreebusySink == true)
+                        errors.Add($"Account '{account.Id}', calendar '{cal.Id}': EventKit calendars are read-only and cannot be a free/busy sink.");
                 }
             }
         }
@@ -240,6 +243,7 @@ public static class ConfigLoader
         public string? Color { get; set; }
         public bool? FreebusySink { get; set; }
         public bool? FreebusyIgnoreAllDay { get; set; }
+        public string? FreebusyTitle { get; set; }
     }
 
     private sealed class UiDto

@@ -55,6 +55,7 @@ internal static class ServiceRegistration
     {
         services.AddSingleton<AccountStatusTracker>();
         services.AddSingleton<WebSocketBroadcaster>();
+        services.AddSingleton(TimeProvider.System);
         services.AddSingleton<FreeBusySinkService>();
         services.AddSingleton<AuthenticationGate>();
         services.AddHostedService<AccountAuthenticationService>();

@@ -9,7 +9,7 @@ using GoogleEvent = Google.Apis.Calendar.v3.Data.Event;
 
 namespace PIM.Sync.Google;
 
-public sealed class GoogleCalendarProvider : ICalendarProvider
+public sealed class GoogleCalendarProvider : IFreeBusySink
 {
     private const string ResourceType = "calendar";
 
@@ -150,6 +150,61 @@ public sealed class GoogleCalendarProvider : ICalendarProvider
         _logger.LogWarning("Event {EventId} not found on any calendar", eventId);
     }
 
+    public async Task<List<SinkBlock>> ListBlocksAsync(
+        string calendarId, DateTimeOffset rangeStart, DateTimeOffset rangeEnd, CancellationToken ct)
+    {
+        EnsureService();
+
+        var blocks = new List<SinkBlock>();
+        string? pageToken = null;
+        do
+        {
+            await _rateLimiter.WaitAsync(5, ct);
+            var request = _service!.Events.List(calendarId);
+            request.TimeMinDateTimeOffset = rangeStart;
+            request.TimeMaxDateTimeOffset = rangeEnd;
+            request.SingleEvents = true;
+            request.MaxResults = 2500;
+            request.PageToken = pageToken;
+            var response = await request.ExecuteAsync(ct);
+
+            blocks.AddRange(response.Items?
+                .Where(e => CalendarMapper.GetFreeBusyMarker(e) is not null)
+                .Select(CalendarMapper.ToSinkBlock) ?? []);
+            pageToken = response.NextPageToken;
+        } while (pageToken is not null);
+
+        return blocks;
+    }
+
+    public async Task CreateBlockAsync(string calendarId, BusyBlock block, string title, CancellationToken ct)
+    {
+        EnsureService();
+        await _rateLimiter.WaitAsync(10, ct);
+
+        await _service!.Events.Insert(CalendarMapper.ToFreeBusyEvent(block, title), calendarId).ExecuteAsync(ct);
+
+        _logger.LogDebug("Created free/busy block {Start}–{End} on calendar {CalendarId}",
+            block.Start, block.End, calendarId);
+    }
+
+    public async Task DeleteBlockAsync(string calendarId, string eventId, CancellationToken ct)
+    {
+        EnsureService();
+        await _rateLimiter.WaitAsync(10, ct);
+
+        try
+        {
+            await _service!.Events.Delete(calendarId, eventId).ExecuteAsync(ct);
+            _logger.LogDebug("Deleted free/busy block {EventId} on calendar {CalendarId}", eventId, calendarId);
+        }
+        catch (global::Google.GoogleApiException ex) when (
+            ex.HttpStatusCode is System.Net.HttpStatusCode.NotFound or System.Net.HttpStatusCode.Gone)
+        {
+            _logger.LogDebug("Free/busy block {EventId} already absent", eventId);
+        }
+    }
+
     private async Task<SyncResult<CalendarEvent>> FullSyncCalendarAsync(
         string calendarId, DateTimeOffset rangeStart, DateTimeOffset rangeEnd, CancellationToken ct)
     {
@@ -170,7 +225,8 @@ public sealed class GoogleCalendarProvider : ICalendarProvider
 
             if (response.Items is not null)
             {
-                foreach (var evt in response.Items)
+                // A free/busy block is the sink's own output, never a source or a user event.
+                foreach (var evt in response.Items.Where(e => CalendarMapper.GetFreeBusyMarker(e) is null))
                     upserted.Add(CalendarMapper.ToCalendarEvent(evt, AccountId, calendarId));
             }
 
@@ -225,7 +281,7 @@ public sealed class GoogleCalendarProvider : ICalendarProvider
                 {
                     if (evt.Status == "cancelled")
                         deletedIds.Add(evt.Id);
-                    else
+                    else if (CalendarMapper.GetFreeBusyMarker(evt) is null)
                         upserted.Add(CalendarMapper.ToCalendarEvent(evt, AccountId, calendarId));
                 }
             }

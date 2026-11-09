@@ -11,6 +11,52 @@ namespace PIM.Sync.Graph;
 
 public static class GraphCalendarMapper
 {
+    // The marker lives in transactionId. Outlook.com group calendars rewrite a new event
+    // shortly after creation and drop its extended properties, but keep transactionId.
+    // Graph rejects a duplicate transactionId, so each marker ends with a unique suffix.
+    private const string FreeBusyMarkerPrefix = "kralnpim-fb:";
+
+    internal static bool IsFreeBusyBlock(GraphEvent evt) =>
+        evt.TransactionId?.StartsWith(FreeBusyMarkerPrefix, StringComparison.Ordinal) == true;
+
+    internal static string? GetFreeBusyMarker(GraphEvent evt)
+    {
+        if (!IsFreeBusyBlock(evt))
+            return null;
+        var body = evt.TransactionId![FreeBusyMarkerPrefix.Length..];
+        var suffix = body.LastIndexOf(':');
+        return suffix < 0 ? body : body[..suffix];
+    }
+
+    public static GraphEvent ToFreeBusyEvent(BusyBlock block, string title) => new()
+    {
+        Subject = title,
+        Start = new GraphDateTimeTimeZone { DateTime = FormatUtc(block.Start), TimeZone = "UTC" },
+        End = new GraphDateTimeTimeZone { DateTime = FormatUtc(block.End), TimeZone = "UTC" },
+        IsAllDay = false,
+        ShowAs = Microsoft.Graph.Models.FreeBusyStatus.Busy,
+        IsReminderOn = false,
+        TransactionId = $"{FreeBusyMarkerPrefix}{PIM.Core.Providers.FreeBusyMarker.ToMarker(block)}:{Guid.NewGuid():N}",
+    };
+
+    internal static SinkBlock ToSinkBlock(GraphEvent evt) => new(
+        EventId: evt.Id ?? throw new InvalidOperationException("Graph returned a free/busy block without an id"),
+        Start: ParseUtc(evt.Start),
+        End: ParseUtc(evt.End),
+        Title: evt.Subject ?? "",
+        Marked: PIM.Core.Providers.FreeBusyMarker.Parse(GetFreeBusyMarker(evt)));
+
+    private static string FormatUtc(DateTimeOffset value) =>
+        value.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.fffffff");
+
+    private static DateTimeOffset ParseUtc(GraphDateTimeTimeZone? value)
+    {
+        if (value?.DateTime is null || !DateTime.TryParse(value.DateTime, out var dt))
+            return DateTimeOffset.MinValue;
+        var tz = ParseTimeZone(value.TimeZone);
+        return new DateTimeOffset(dt, tz.GetUtcOffset(dt)).ToUniversalTime();
+    }
+
     public static CalendarEvent ToCalendarEvent(GraphEvent evt, string accountId, string calendarId)
     {
         var (start, isAllDay) = ParseStart(evt);

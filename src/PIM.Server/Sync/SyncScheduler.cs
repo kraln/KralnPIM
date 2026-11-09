@@ -77,7 +77,6 @@ public sealed class SyncScheduler : BackgroundService
         var worker = new AccountSyncWorker(
             _registry, _emailRepo, _calendarRepo,
             _statusTracker, _broadcaster, _storageConfig,
-            _freeBusySink,
             _loggerFactory.CreateLogger<AccountSyncWorker>());
 
         foreach (var accountId in _registry.AccountIds)
@@ -94,6 +93,20 @@ public sealed class SyncScheduler : BackgroundService
             {
                 _logger.LogError(ex, "Unexpected error syncing account {AccountId}", accountId);
             }
+        }
+
+        // Once per cycle, after every account has synced, so each sink sees all sources.
+        try
+        {
+            await _freeBusySink.RefreshAsync(ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            return;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Free/busy sink refresh failed");
         }
 
         _logger.LogDebug("Sync cycle completed");

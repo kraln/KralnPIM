@@ -351,4 +351,43 @@ public class CalendarMapperTests
         Assert.Equal(original.Invitees, roundTripped.Invitees);
         Assert.Equal(original.RecurrenceRule, roundTripped.RecurrenceRule);
     }
+
+    private static readonly BusyBlock FreeBusyBlock = new(
+        new DateTimeOffset(2026, 11, 9, 9, 0, 0, TimeSpan.Zero),
+        new DateTimeOffset(2026, 11, 9, 10, 0, 0, TimeSpan.Zero));
+
+    [Fact]
+    public void ToFreeBusyEvent_ThenToSinkBlock_RecoversMarkerAndTimes()
+    {
+        var evt = CalendarMapper.ToFreeBusyEvent(FreeBusyBlock, "Jeff busy");
+        evt.Id = "g1";
+
+        var block = CalendarMapper.ToSinkBlock(evt);
+
+        Assert.Equal("g1", block.EventId);
+        Assert.Equal(FreeBusyBlock, block.Marked);
+        Assert.Equal(FreeBusyBlock.Start, block.Start);
+        Assert.Equal(FreeBusyBlock.End, block.End);
+        Assert.Equal("Jeff busy", block.Title);
+    }
+
+    [Fact]
+    public void ToFreeBusyEvent_IsOpaqueWithTitleAndNoReminder()
+    {
+        var evt = CalendarMapper.ToFreeBusyEvent(FreeBusyBlock, "Jeff busy");
+
+        Assert.Equal("Jeff busy", evt.Summary);
+        Assert.Equal("opaque", evt.Transparency);
+        Assert.False(evt.Reminders.UseDefault);
+        Assert.Null(evt.Reminders.Overrides);
+        Assert.Null(evt.Description);
+        Assert.Null(evt.Location);
+        Assert.Null(evt.Attendees);
+    }
+
+    [Fact]
+    public void GetFreeBusyMarker_OrdinaryEvent_ReturnsNull()
+    {
+        Assert.Null(CalendarMapper.GetFreeBusyMarker(new GoogleEvent { Id = "g1", Summary = "Dentist" }));
+    }
 }

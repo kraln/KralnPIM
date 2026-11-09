@@ -20,7 +20,7 @@ public class MigrationRunnerTests
         cmd.CommandText = "SELECT COUNT(*) FROM __migrations";
         var count = (long)(await cmd.ExecuteScalarAsync())!;
 
-        Assert.Equal(4, count);
+        Assert.Equal(Directory.GetFiles(sqlDir, "*.sql").Length, count);
     }
 
     [Fact]
@@ -39,7 +39,7 @@ public class MigrationRunnerTests
         cmd.CommandText = "SELECT COUNT(*) FROM __migrations";
         var count = (long)(await cmd.ExecuteScalarAsync())!;
 
-        Assert.Equal(4, count);
+        Assert.Equal(Directory.GetFiles(sqlDir, "*.sql").Length, count);
     }
 
     [Fact]
