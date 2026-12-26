@@ -331,10 +331,16 @@ internal sealed class TuiApp : Window
             try
             {
                 var result = await _api.RequestReauthAsync(accountId);
-                if (result?.AuthUrl is { } url)
+                if (result?.AuthUrl is { Length: > 0 } url)
                 {
                     TryOpenBrowser(url);
-                    App?.Invoke(() => ShowStatus($"Browser opened for re-auth. Complete authorization in browser."));
+                    App?.Invoke(() =>
+                    {
+                        if (App is not null)
+                            MessageBox.Query(App, $"Re-auth: {accountId}", result.Message, ["OK"]);
+                        else
+                            ShowStatus(result.Message);
+                    });
                 }
                 else
                 {
@@ -384,7 +390,7 @@ internal sealed class TuiApp : Window
                 ("Right",      "Enter reader pane"),
                 ("Left/Esc",   "Back to inbox list"),
                 ("N",          "Compose new email"),
-                ("R",          "Reply to selected"),
+                ("R",          "Reply to selected; on account list: re-authorize [RE-AUTH]"),
                 ("U",          "Filter unread"),
                 ("F",          "Filter flagged"),
                 ("Space",      "Toggle read/unread"),
@@ -398,6 +404,7 @@ internal sealed class TuiApp : Window
             _ => FormatHelp("Dashboard", [
                 ("1/2/3",   "Switch view"),
                 ("Up/Down", "Navigate lists"),
+                ("R",       "Re-authorize selected [RE-AUTH] account"),
                 ("Q",       "Quit"),
                 ("?",       "This help"),
             ]),

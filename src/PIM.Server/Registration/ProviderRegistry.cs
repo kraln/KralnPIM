@@ -19,12 +19,15 @@ public sealed record SinkInfo(string AccountId, string CalendarId, IFreeBusySink
         new(accountId, cal.Id, provider, cal.FreebusyIgnoreAllDay == true, cal.FreebusyTitle ?? DefaultTitle);
 }
 
+public sealed record ReauthInfo(string? AuthUrl, string Message);
+
 public class ProviderRegistry
 {
     private readonly Dictionary<string, IMailProvider> _mailProviders = new();
     private readonly Dictionary<string, List<ICalendarProvider>> _calendarProviders = new();
     private readonly Dictionary<string, SinkInfo> _sinkProviders = new();
     private readonly Dictionary<string, GoogleCredentialManager> _googleCredManagers = new();
+    private readonly Dictionary<string, GraphAuthProvider> _graphAuthProviders = new();
     private readonly ILogger<ProviderRegistry> _logger;
 
     public ProviderRegistry(ILogger<ProviderRegistry> logger)
@@ -139,10 +142,12 @@ public class ProviderRegistry
 
     /// <summary>
     /// Starts interactive re-authentication for an account.
-    /// Returns the auth URL the user must visit, or null if the account type doesn't need interactive auth.
-    /// The returned Task completes when the OAuth callback is received.
+    /// Returns the auth URL and instructions the user must follow, or null if the
+    /// account type doesn't need interactive auth or the flow failed to start.
+    /// The returned Task completes when the auth prompt is ready; authorization
+    /// itself continues in the background.
     /// </summary>
-    public async Task<string?> StartReauthAsync(
+    public async Task<ReauthInfo?> StartReauthAsync(
         string accountId,
         AccountStatusTracker statusTracker,
         WebSocket.WebSocketBroadcaster broadcaster,
@@ -186,15 +191,80 @@ public class ProviderRegistry
             cts.CancelAfter(TimeSpan.FromSeconds(15));
             try
             {
-                return await urlTcs.Task.WaitAsync(cts.Token);
+                var url = await urlTcs.Task.WaitAsync(cts.Token);
+                return new ReauthInfo(url, $"Open this URL in your browser to re-authorize account '{accountId}'.");
             }
             catch (OperationCanceledException)
             {
                 return null;
             }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Failed to start re-authorization for {AccountId}", accountId);
+                return null;
+            }
         }
 
-        // O365/Graph: device code flow — could be extended similarly
+        if (_graphAuthProviders.TryGetValue(accountId, out var graphAuth))
+        {
+            var codeTcs = new TaskCompletionSource<(string? Url, string? Code)>(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+            Action<string, string> onDeviceCode = (url, code) => codeTcs.TrySetResult((url, code));
+            graphAuth.OnDeviceCode = onDeviceCode;
+
+            // Start the auth flow in a background task
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    var mailProvider = GetMailProvider(accountId);
+                    if (mailProvider is not null)
+                        await mailProvider.AuthenticateAsync(ct);
+
+                    foreach (var calProvider in GetCalendarProviders(accountId))
+                        await calProvider.AuthenticateAsync(ct);
+
+                    // A silent refresh may have succeeded without needing a device code.
+                    codeTcs.TrySetResult((null, null));
+
+                    statusTracker.MarkOnline(accountId);
+                    await broadcaster.BroadcastAsync(
+                        new WebSocket.StatusChangeEvent(accountId, true), ct);
+                    _logger.LogInformation("Re-authentication succeeded for {AccountId}", accountId);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    _logger.LogWarning(ex, "Re-authentication failed for {AccountId}", accountId);
+                    codeTcs.TrySetException(ex);
+                }
+                finally
+                {
+                    if (graphAuth.OnDeviceCode == onDeviceCode)
+                        graphAuth.OnDeviceCode = null;
+                }
+            }, ct);
+
+            // Wait for the device code prompt (or failure)
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cts.CancelAfter(TimeSpan.FromSeconds(15));
+            try
+            {
+                var (url, code) = await codeTcs.Task.WaitAsync(cts.Token);
+                if (url is null || code is null)
+                    return new ReauthInfo(null, $"Account '{accountId}' re-authenticated.");
+                return new ReauthInfo(url, $"Open {url} and enter code {code} for account '{accountId}'.");
+            }
+            catch (OperationCanceledException)
+            {
+                return null;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Failed to start re-authorization for {AccountId}", accountId);
+                return null;
+            }
+        }
+
         return null;
     }
 
@@ -272,6 +342,7 @@ public class ProviderRegistry
         var graphAuth = new GraphAuthProvider(
             account.Id, o365ClientId, o365TenantId,
             authRepo, loggerFactory.CreateLogger<GraphAuthProvider>());
+        _graphAuthProviders[account.Id] = graphAuth;
         // A sink calendar is also synced, so its other events stay visible.
         // Sync drops the sink's own blocks through their marker.
         var allowedCalendarIds = account.Calendars?

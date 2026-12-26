@@ -2,6 +2,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Identity.Client;
 using PIM.Core.Data;
 using PIM.Core.Models;
+using PIM.Core.Providers;
 
 namespace PIM.Sync.Graph;
 
@@ -19,9 +20,17 @@ public sealed class GraphAuthProvider
     private readonly string _tenantId;
     private readonly IAuthRepository _authRepo;
     private readonly ILogger _logger;
+    private readonly SemaphoreSlim _authLock = new(1, 1);
     private IPublicClientApplication? _msalApp;
     private string? _cachedAccessToken;
     private DateTimeOffset _tokenExpiry;
+
+    /// <summary>
+    /// Invoked when interactive device code authorization is required, with the
+    /// verification URL and user code. When null (startup/sync), missing tokens
+    /// throw <see cref="ReauthorizationRequiredException"/> instead of blocking.
+    /// </summary>
+    public Action<string, string>? OnDeviceCode { get; set; }
 
     public GraphAuthProvider(
         string accountId,
@@ -42,33 +51,18 @@ public sealed class GraphAuthProvider
         if (_cachedAccessToken is not null && DateTimeOffset.UtcNow < _tokenExpiry.AddMinutes(-5))
             return _cachedAccessToken;
 
-        var app = EnsureMsalApp();
-
-        // Try silent acquisition first (uses MSAL in-memory + serialized cache)
-        var accounts = await app.GetAccountsAsync();
-        var account = accounts.FirstOrDefault();
-
-        if (account is not null)
+        await _authLock.WaitAsync(ct);
+        try
         {
-            try
-            {
-                var silentResult = await app.AcquireTokenSilent(Scopes, account)
-                    .ExecuteAsync(ct);
-                return CacheToken(silentResult);
-            }
-            catch (MsalUiRequiredException)
-            {
-                // Token expired and refresh failed — fall through to device code
-            }
-        }
+            if (_cachedAccessToken is not null && DateTimeOffset.UtcNow < _tokenExpiry.AddMinutes(-5))
+                return _cachedAccessToken;
 
-        // No cached account — try restoring from IAuthRepository
-        var stored = await _authRepo.GetOAuthTokenAsync(_accountId, ct);
-        if (stored is not null && !string.IsNullOrEmpty(stored.RefreshToken))
-        {
-            // MSAL cache was deserialized in SetBeforeAccessAsync, retry silent
-            accounts = await app.GetAccountsAsync();
-            account = accounts.FirstOrDefault();
+            var app = EnsureMsalApp();
+
+            // Try silent acquisition first (uses MSAL in-memory + serialized cache)
+            var accounts = await app.GetAccountsAsync();
+            var account = accounts.FirstOrDefault();
+
             if (account is not null)
             {
                 try
@@ -79,22 +73,53 @@ public sealed class GraphAuthProvider
                 }
                 catch (MsalUiRequiredException)
                 {
-                    // Fall through to device code
+                    // Token expired and refresh failed — fall through to device code
                 }
             }
+
+            // No cached account — try restoring from IAuthRepository
+            var stored = await _authRepo.GetOAuthTokenAsync(_accountId, ct);
+            if (stored is not null && !string.IsNullOrEmpty(stored.RefreshToken))
+            {
+                // MSAL cache was deserialized in SetBeforeAccessAsync, retry silent
+                accounts = await app.GetAccountsAsync();
+                account = accounts.FirstOrDefault();
+                if (account is not null)
+                {
+                    try
+                    {
+                        var silentResult = await app.AcquireTokenSilent(Scopes, account)
+                            .ExecuteAsync(ct);
+                        return CacheToken(silentResult);
+                    }
+                    catch (MsalUiRequiredException)
+                    {
+                        // Fall through to device code
+                    }
+                }
+            }
+
+            if (OnDeviceCode is null)
+                throw new ReauthorizationRequiredException(_accountId);
+
+            // Interactive: device code flow
+            var result = await app.AcquireTokenWithDeviceCode(Scopes, callback =>
+            {
+                _logger.LogInformation(
+                    "To sign in for account {AccountId}, open {Url} and enter code {Code}",
+                    _accountId, callback.VerificationUrl, callback.UserCode);
+                OnDeviceCode(callback.VerificationUrl, callback.UserCode);
+                return Task.CompletedTask;
+            }).ExecuteAsync(ct);
+
+            // AfterAccess callback already persisted the MSAL cache blob to IAuthRepository
+
+            return CacheToken(result);
         }
-
-        // Interactive: device code flow
-        var result = await app.AcquireTokenWithDeviceCode(Scopes, callback =>
+        finally
         {
-            _logger.LogInformation("To sign in, open {Url} and enter code {Code}",
-                callback.VerificationUrl, callback.UserCode);
-            return Task.CompletedTask;
-        }).ExecuteAsync(ct);
-
-        // AfterAccess callback already persisted the MSAL cache blob to IAuthRepository
-
-        return CacheToken(result);
+            _authLock.Release();
+        }
     }
 
     private IPublicClientApplication EnsureMsalApp()

@@ -88,12 +88,12 @@ internal static class SystemEndpoints
                 return Results.Json(new ErrorResponse("Account is offline but does not require re-authorization."),
                     ServerJsonContext.Default.ErrorResponse, statusCode: 400);
 
-            var authUrl = await registry.StartReauthAsync(accountId, tracker, broadcaster, ct);
-            if (authUrl is null)
+            var reauth = await registry.StartReauthAsync(accountId, tracker, broadcaster, ct);
+            if (reauth is null)
                 return Results.Json(new ErrorResponse("Re-authorization not supported for this account type."),
                     ServerJsonContext.Default.ErrorResponse, statusCode: 400);
 
-            return Results.Ok(new ReauthResponse(authUrl, "Open this URL in your browser to re-authorize."));
+            return Results.Ok(new ReauthResponse(reauth.AuthUrl, reauth.Message));
         });
     }
 }
