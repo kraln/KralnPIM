@@ -300,6 +300,31 @@ public class EndpointTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task UpdateEvent_SelectsProviderMatchingCalendarId()
+    {
+        _statusTracker.MarkOnline("acc-1");
+
+        var busyProvider = Substitute.For<ICalendarProvider>();
+        busyProvider.CalendarId.Returns("busyfree");
+        var calendarProvider = Substitute.For<ICalendarProvider>();
+        calendarProvider.CalendarId.Returns("Calendar");
+        _registry.GetCalendarProviders("acc-1").Returns([busyProvider, calendarProvider]);
+
+        var evt = new CalendarEvent("evt-1", "acc-1", "Calendar", "Updated Meeting", null,
+            DateTimeOffset.UtcNow, DateTimeOffset.UtcNow.AddHours(2),
+            false, "Room B", [], null, EventStatus.Confirmed);
+
+        var response = await _client.PutAsJsonAsync("/api/calendar/events/evt-1", evt);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        await calendarProvider.Received(1).UpdateEventAsync(
+            Arg.Is<CalendarEvent>(e => e.Summary == "Updated Meeting"),
+            Arg.Any<CancellationToken>());
+        await busyProvider.DidNotReceive().UpdateEventAsync(
+            Arg.Any<CalendarEvent>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
     public async Task UpdateEvent_Offline_Returns503()
     {
         _statusTracker.MarkOffline("acc-1");

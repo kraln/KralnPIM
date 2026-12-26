@@ -22,6 +22,7 @@ public sealed class CalDavCalendarProvider : IFreeBusySink
     private CalDavClient? _client;
 
     public string AccountId { get; }
+    public string? CalendarId => _calendarId;
 
     public CalDavCalendarProvider(
         string accountId,
