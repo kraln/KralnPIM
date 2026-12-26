@@ -17,8 +17,16 @@ public sealed class DbConnectionFactory
         {
             DataSource = expandedPath,
             Mode = SqliteOpenMode.ReadWriteCreate,
-            Cache = SqliteCacheMode.Shared
+            // Shared cache is unsafe with concurrent WAL writers; each connection
+            // gets its own page cache and SQLite handles cross-connection locking.
+            Cache = SqliteCacheMode.Private
         }.ToString();
+
+        using var conn = new SqliteConnection(_connectionString);
+        conn.Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL;";
+        cmd.ExecuteNonQuery();
     }
 
     private DbConnectionFactory(string connectionString, bool _)
@@ -43,7 +51,7 @@ public sealed class DbConnectionFactory
         var conn = new SqliteConnection(_connectionString);
         conn.Open();
         using var cmd = conn.CreateCommand();
-        cmd.CommandText = "PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;";
+        cmd.CommandText = "PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;";
         cmd.ExecuteNonQuery();
         return conn;
     }

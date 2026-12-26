@@ -182,7 +182,7 @@ public sealed class SqliteEmailRepository : IEmailRepository
             ORDER BY rank
             LIMIT @limit
             """;
-        cmd.Parameters.AddWithValue("@query", query);
+        cmd.Parameters.AddWithValue("@query", BuildFtsQuery(query));
         cmd.Parameters.AddWithValue("@limit", limit);
 
         var results = new List<EmailHeader>();
@@ -190,6 +190,12 @@ public sealed class SqliteEmailRepository : IEmailRepository
         while (await reader.ReadAsync(ct))
             results.Add(ReadHeader(reader));
         return results;
+    }
+
+    private static string BuildFtsQuery(string query)
+    {
+        var terms = query.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        return string.Join(' ', terms.Select(term => $"\"{term.Replace("\"", "\"\"")}\""));
     }
 
     public async Task<Dictionary<string, (int Unread, int Flagged)>> GetAccountCountsAsync(CancellationToken ct = default)

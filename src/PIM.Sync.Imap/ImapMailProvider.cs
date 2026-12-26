@@ -40,7 +40,7 @@ public sealed class ImapMailProvider : IMailProvider
 
     public async Task AuthenticateAsync(CancellationToken ct)
     {
-        await _connectionManager.GetImapClientAsync(ct);
+        await _connectionManager.ExecuteAsync(_ => Task.CompletedTask, ct);
         _authenticated = true;
         _logger.LogInformation("IMAP authenticated for account {AccountId}", AccountId);
     }
@@ -48,85 +48,91 @@ public sealed class ImapMailProvider : IMailProvider
     public async Task<SyncResult<EmailHeader>> SyncMailAsync(DateTimeOffset since, CancellationToken ct)
     {
         EnsureAuthenticated();
-        var client = await _connectionManager.GetImapClientAsync(ct);
-        var inbox = client.Inbox
-            ?? throw new InvalidOperationException("IMAP server has no INBOX folder.");
-
-        if (!inbox.IsOpen)
-            await inbox.OpenAsync(FolderAccess.ReadOnly, ct);
-
-        var (_, syncToken) = await _syncStateRepo.GetAsync(AccountId, ResourceType, ct);
-
-        if (syncToken is not null)
+        return await _connectionManager.ExecuteAsync(async client =>
         {
-            var state = JsonSerializer.Deserialize<ImapSyncState>(syncToken, JsonOptions);
-            if (state is not null)
+            var inbox = client.Inbox
+                ?? throw new InvalidOperationException("IMAP server has no INBOX folder.");
+
+            if (!inbox.IsOpen)
+                await inbox.OpenAsync(FolderAccess.ReadOnly, ct);
+
+            var (_, syncToken) = await _syncStateRepo.GetAsync(AccountId, ResourceType, ct);
+
+            if (syncToken is not null)
             {
-                if (state.UidValidity != inbox.UidValidity)
+                var state = JsonSerializer.Deserialize<ImapSyncState>(syncToken, JsonOptions);
+                if (state is not null)
                 {
-                    _logger.LogWarning(
-                        "UIDVALIDITY changed ({Old} -> {New}), performing full resync",
-                        state.UidValidity, inbox.UidValidity);
-                    return await FullSyncAsync(inbox, since, ct);
+                    if (state.UidValidity != inbox.UidValidity)
+                    {
+                        _logger.LogWarning(
+                            "UIDVALIDITY changed ({Old} -> {New}), performing full resync",
+                            state.UidValidity, inbox.UidValidity);
+                        return await FullSyncAsync(inbox, since, ct);
+                    }
+
+                    if (state.Modseq.HasValue && _connectionManager.SupportsCondstore)
+                        return await CondstoreDeltaSyncAsync(inbox, state, ct);
+
+                    return await UidDeltaSyncAsync(inbox, state, ct);
                 }
-
-                if (state.Modseq.HasValue && _connectionManager.SupportsCondstore)
-                    return await CondstoreDeltaSyncAsync(inbox, state, ct);
-
-                return await UidDeltaSyncAsync(inbox, state, ct);
             }
-        }
 
-        return await FullSyncAsync(inbox, since, ct);
+            return await FullSyncAsync(inbox, since, ct);
+        }, ct);
     }
 
     public async Task<string> FetchBodyAsync(string messageId, CancellationToken ct)
     {
         EnsureAuthenticated();
-        var client = await _connectionManager.GetImapClientAsync(ct);
-        var inbox = client.Inbox
-            ?? throw new InvalidOperationException("IMAP server has no INBOX folder.");
+        return await _connectionManager.ExecuteAsync(async client =>
+        {
+            var inbox = client.Inbox
+                ?? throw new InvalidOperationException("IMAP server has no INBOX folder.");
 
-        if (!inbox.IsOpen)
-            await inbox.OpenAsync(FolderAccess.ReadOnly, ct);
+            if (!inbox.IsOpen)
+                await inbox.OpenAsync(FolderAccess.ReadOnly, ct);
 
-        var uid = new UniqueId(uint.Parse(messageId));
-        var message = await inbox.GetMessageAsync(uid, ct);
+            var uid = new UniqueId(uint.Parse(messageId));
+            var message = await inbox.GetMessageAsync(uid, ct);
 
-        return ImapMailMapper.ExtractPlainText(message);
+            return ImapMailMapper.ExtractPlainText(message);
+        }, ct);
     }
 
     public async Task<string> DownloadAttachmentAsync(
         string messageId, string filename, string targetDir, CancellationToken ct)
     {
         EnsureAuthenticated();
-        var client = await _connectionManager.GetImapClientAsync(ct);
-        var inbox = client.Inbox
-            ?? throw new InvalidOperationException("IMAP server has no INBOX folder.");
+        return await _connectionManager.ExecuteAsync(async client =>
+        {
+            var inbox = client.Inbox
+                ?? throw new InvalidOperationException("IMAP server has no INBOX folder.");
 
-        if (!inbox.IsOpen)
-            await inbox.OpenAsync(FolderAccess.ReadOnly, ct);
+            if (!inbox.IsOpen)
+                await inbox.OpenAsync(FolderAccess.ReadOnly, ct);
 
-        var uid = new UniqueId(uint.Parse(messageId));
-        var message = await inbox.GetMessageAsync(uid, ct);
+            var uid = new UniqueId(uint.Parse(messageId));
+            var message = await inbox.GetMessageAsync(uid, ct);
 
-        var attachment = message.Attachments
-            .OfType<MimePart>()
-            .FirstOrDefault(a => a.FileName == filename)
-            ?? throw new InvalidOperationException(
-                $"Attachment '{filename}' not found in message '{messageId}'.");
+            var attachment = message.Attachments
+                .OfType<MimePart>()
+                .FirstOrDefault(a => a.FileName == filename)
+                ?? throw new InvalidOperationException(
+                    $"Attachment '{filename}' not found in message '{messageId}'.");
 
-        var content = attachment.Content
-            ?? throw new InvalidOperationException(
-                $"Attachment '{filename}' in message '{messageId}' has no content body.");
+            var content = attachment.Content
+                ?? throw new InvalidOperationException(
+                    $"Attachment '{filename}' in message '{messageId}' has no content body.");
 
-        Directory.CreateDirectory(targetDir);
-        var filePath = Path.Combine(targetDir, filename);
+            Directory.CreateDirectory(targetDir);
+            var filePath = Path.Combine(targetDir, filename);
 
-        await using var stream = File.Create(filePath);
-        await content.DecodeToAsync(stream, ct);
+            await using var stream = File.Create(filePath);
+            await content.DecodeToAsync(stream, ct);
 
-        return filePath;
+            return filePath;
+        }, ct);
     }
 
     public async Task SendAsync(OutboundEmail email, CancellationToken ct)
@@ -145,87 +151,93 @@ public sealed class ImapMailProvider : IMailProvider
     public async Task<List<EmailHeader>> RemoteSearchAsync(string query, CancellationToken ct)
     {
         EnsureAuthenticated();
-        var client = await _connectionManager.GetImapClientAsync(ct);
-        var inbox = client.Inbox
-            ?? throw new InvalidOperationException("IMAP server has no INBOX folder.");
+        return await _connectionManager.ExecuteAsync(async client =>
+        {
+            var inbox = client.Inbox
+                ?? throw new InvalidOperationException("IMAP server has no INBOX folder.");
 
-        if (!inbox.IsOpen)
-            await inbox.OpenAsync(FolderAccess.ReadOnly, ct);
+            if (!inbox.IsOpen)
+                await inbox.OpenAsync(FolderAccess.ReadOnly, ct);
 
-        var searchQuery = SearchQuery.Or(
-            SearchQuery.SubjectContains(query),
-            SearchQuery.Or(
-                SearchQuery.FromContains(query),
-                SearchQuery.BodyContains(query)));
+            var searchQuery = SearchQuery.Or(
+                SearchQuery.SubjectContains(query),
+                SearchQuery.Or(
+                    SearchQuery.FromContains(query),
+                    SearchQuery.BodyContains(query)));
 
-        var uids = await inbox.SearchAsync(searchQuery, ct);
+            var uids = await inbox.SearchAsync(searchQuery, ct);
 
-        var limitedUids = uids.Take(50).ToList();
+            var limitedUids = uids.Take(50).ToList();
 
-        if (limitedUids.Count == 0)
-            return [];
+            if (limitedUids.Count == 0)
+                return [];
 
-        var items = MessageSummaryItems.Envelope | MessageSummaryItems.Flags
-            | MessageSummaryItems.UniqueId | MessageSummaryItems.BodyStructure;
-        var summaries = await inbox.FetchAsync(limitedUids, items, ct);
+            var items = MessageSummaryItems.Envelope | MessageSummaryItems.Flags
+                | MessageSummaryItems.UniqueId | MessageSummaryItems.BodyStructure;
+            var summaries = await inbox.FetchAsync(limitedUids, items, ct);
 
-        return summaries.Select(s => ImapMailMapper.ToEmailHeader(s, AccountId, FolderName)).ToList();
+            return summaries.Select(s => ImapMailMapper.ToEmailHeader(s, AccountId, FolderName)).ToList();
+        }, ct);
     }
 
     public async Task SetFlagsAsync(string messageId, bool? isRead, bool? isFlagged, CancellationToken ct)
     {
         EnsureAuthenticated();
-        var client = await _connectionManager.GetImapClientAsync(ct);
-        var inbox = client.Inbox
-            ?? throw new InvalidOperationException("IMAP server has no INBOX folder.");
+        await _connectionManager.ExecuteAsync(async client =>
+        {
+            var inbox = client.Inbox
+                ?? throw new InvalidOperationException("IMAP server has no INBOX folder.");
 
-        if (!inbox.IsOpen || inbox.Access != FolderAccess.ReadWrite)
-            await inbox.OpenAsync(FolderAccess.ReadWrite, ct);
+            if (!inbox.IsOpen || inbox.Access != FolderAccess.ReadWrite)
+                await inbox.OpenAsync(FolderAccess.ReadWrite, ct);
 
-        var uid = new UniqueId(uint.Parse(messageId));
+            var uid = new UniqueId(uint.Parse(messageId));
 
-        if (isRead == true)
-            await inbox.AddFlagsAsync(uid, MessageFlags.Seen, true, ct);
-        else if (isRead == false)
-            await inbox.RemoveFlagsAsync(uid, MessageFlags.Seen, true, ct);
+            if (isRead == true)
+                await inbox.AddFlagsAsync(uid, MessageFlags.Seen, true, ct);
+            else if (isRead == false)
+                await inbox.RemoveFlagsAsync(uid, MessageFlags.Seen, true, ct);
 
-        if (isFlagged == true)
-            await inbox.AddFlagsAsync(uid, MessageFlags.Flagged, true, ct);
-        else if (isFlagged == false)
-            await inbox.RemoveFlagsAsync(uid, MessageFlags.Flagged, true, ct);
+            if (isFlagged == true)
+                await inbox.AddFlagsAsync(uid, MessageFlags.Flagged, true, ct);
+            else if (isFlagged == false)
+                await inbox.RemoveFlagsAsync(uid, MessageFlags.Flagged, true, ct);
+        }, ct);
     }
 
     public async Task MoveToJunkAsync(string messageId, CancellationToken ct)
     {
         EnsureAuthenticated();
-        var client = await _connectionManager.GetImapClientAsync(ct);
-        var inbox = client.Inbox
-            ?? throw new InvalidOperationException("IMAP server has no INBOX folder.");
-
-        if (!inbox.IsOpen || inbox.Access != FolderAccess.ReadWrite)
-            await inbox.OpenAsync(FolderAccess.ReadWrite, ct);
-
-        var uid = new UniqueId(uint.Parse(messageId));
-
-        // Try standard Junk folder names
-        IMailFolder? junkFolder = null;
-        foreach (var name in new[] { "Junk", "Spam", "Junk E-mail" })
+        await _connectionManager.ExecuteAsync(async client =>
         {
-            try
-            {
-                junkFolder = await client.GetFolderAsync(name, ct);
-                break;
-            }
-            catch (FolderNotFoundException)
-            {
-            }
-        }
+            var inbox = client.Inbox
+                ?? throw new InvalidOperationException("IMAP server has no INBOX folder.");
 
-        if (junkFolder is null)
-            throw new InvalidOperationException("No Junk/Spam folder found on this IMAP server.");
+            if (!inbox.IsOpen || inbox.Access != FolderAccess.ReadWrite)
+                await inbox.OpenAsync(FolderAccess.ReadWrite, ct);
 
-        await inbox.MoveToAsync(uid, junkFolder, ct);
-        _logger.LogInformation("Moved message {MessageId} to {Folder}", messageId, junkFolder.FullName);
+            var uid = new UniqueId(uint.Parse(messageId));
+
+            // Try standard Junk folder names
+            IMailFolder? junkFolder = null;
+            foreach (var name in new[] { "Junk", "Spam", "Junk E-mail" })
+            {
+                try
+                {
+                    junkFolder = await client.GetFolderAsync(name, ct);
+                    break;
+                }
+                catch (FolderNotFoundException)
+                {
+                }
+            }
+
+            if (junkFolder is null)
+                throw new InvalidOperationException("No Junk/Spam folder found on this IMAP server.");
+
+            await inbox.MoveToAsync(uid, junkFolder, ct);
+            _logger.LogInformation("Moved message {MessageId} to {Folder}", messageId, junkFolder.FullName);
+        }, ct);
     }
 
     private async Task<SyncResult<EmailHeader>> FullSyncAsync(
