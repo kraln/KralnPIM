@@ -138,7 +138,7 @@ internal sealed class AccountListView : View
             var textFg = disabled ? Sol.Base01 : fg;
             SetAttribute(new GuiAttribute(textFg, bg));
 
-            var offlineTag = _app.GetAccountOfflineReason(a.Id) == "auth_required" ? " [RE-AUTH]" : " [OFFLINE]";
+            var offlineTag = _app.GetAccountOfflineReason(a.Id) == "auth_required" ? " [RE-AUTH: R]" : " [OFFLINE]";
             var status = _app.IsAccountOnline(a.Id) ? "" : offlineTag;
             var text = $"{a.DisplayName} ({a.Type}){status}  U:{a.UnreadCount} F:{a.FlaggedCount}";
             if (text.Length > width - 2)
