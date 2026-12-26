@@ -449,6 +449,8 @@ internal sealed partial class AccountWizardView : View
             manualIdLabel.Visible = manualIdField.Visible = false;
             manualUrlLabel.Visible = manualUrlField.Visible = false;
             manualOkBtn.Visible = false;
+            statusLabel.Text = "Added. Space=toggle, F=mark as free/busy sink, Done to save.";
+            listView.SetFocus();
         }
 
         manualOkBtn.Accepting += (_, e) => { e.Handled = true; AddManualCalendar(); };
@@ -479,14 +481,15 @@ internal sealed partial class AccountWizardView : View
                 _ => CalendarType.CalDav,
             };
             foreach (var cal in selected)
+            {
+                priorById.TryGetValue(cal.Id, out var prior);
                 _calendars.Add(new CalendarSourceConfig(
                     cal.Id, calType, cal.Url,
-                    Color: null,
+                    Color: prior?.Color,
                     FreebusySink: cal.IsSink ? true : null,
-                    FreebusyIgnoreAllDay: cal.IsSink && priorById.TryGetValue(cal.Id, out var prior)
-                        ? prior.FreebusyIgnoreAllDay : null,
-                    FreebusyTitle: cal.IsSink && priorById.TryGetValue(cal.Id, out var priorTitle)
-                        ? priorTitle.FreebusyTitle : null));
+                    FreebusyIgnoreAllDay: cal.IsSink ? prior?.FreebusyIgnoreAllDay : null,
+                    FreebusyTitle: cal.IsSink ? prior?.FreebusyTitle : null));
+            }
 
             SaveAccount();
             SavePasswordToDb();
@@ -879,14 +882,17 @@ internal sealed partial class AccountWizardView : View
             SmtpHost: _accountType == AccountType.Imap ? _smtpHost : null,
             SmtpPort: _accountType == AccountType.Imap ? _smtpPort : null,
             Username: _accountType is AccountType.Imap or AccountType.CalDav ? _username : null,
-            ClientId: null,
-            ClientSecret: null,
-            TenantId: null,
+            ClientId: _editing?.ClientId,
+            ClientSecret: _editing?.ClientSecret,
+            TenantId: _editing?.TenantId,
             Calendars: _accountType is AccountType.CalDav or AccountType.Google or AccountType.Office365
                 ? (_calendars.Count > 0 ? _calendars.ToList() : null) : null,
             IgnoreSslErrors: _ignoreSslErrors ? true : null,
             CalDavUrl: _accountType == AccountType.CalDav && !string.IsNullOrWhiteSpace(_caldavUrl) ? _caldavUrl : null,
-            SenderName: !string.IsNullOrWhiteSpace(_senderName) ? _senderName : null
+            Color: _editing?.Color,
+            SenderName: !string.IsNullOrWhiteSpace(_senderName) ? _senderName : null,
+            SkipCertificateRevocationCheck: _editing?.SkipCertificateRevocationCheck,
+            EventKitBinaryPath: _editing?.EventKitBinaryPath
         );
 
         var accounts = _app.Config.Accounts.ToList();
