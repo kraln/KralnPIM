@@ -182,15 +182,17 @@ internal sealed class AgendaListView : View
 
                 case AgendaRowKind.Event:
                 {
-                    // Account-colored circle
+                    var isFreeBusy = row.CalEvent?.IsFreeBusyBlock == true;
+
+                    // Account-colored circle; hollow for read-only free/busy blocks
                     var fg = row.AccountId is not null
                         ? _app.GetOrAssignAccountColor(row.AccountId)
                         : Sol.Base0;
                     SetAttribute(new GuiAttribute(fg, bg));
-                    AddStr("\u25cf ");
+                    AddStr(isFreeBusy ? "\u25cb " : "\u25cf ");
 
                     // Event text
-                    var textFg = selected ? Sol.Base1 : Sol.Base0;
+                    var textFg = selected ? Sol.Base1 : (isFreeBusy ? Sol.Base01 : Sol.Base0);
                     SetAttribute(new GuiAttribute(textFg, bg));
                     var maxText = width - 2;
                     if (maxText > 0)

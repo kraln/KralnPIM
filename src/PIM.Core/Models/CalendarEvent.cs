@@ -13,5 +13,6 @@ public sealed record CalendarEvent(
     List<string> Invitees,
     string? RecurrenceRule,
     EventStatus Status,
-    Transparency Transparency = Transparency.Busy
+    Transparency Transparency = Transparency.Busy,
+    bool IsFreeBusyBlock = false
 );

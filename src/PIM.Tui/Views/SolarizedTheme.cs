@@ -51,6 +51,9 @@ internal static class Sol
     /// <summary>Build a normal event attribute for an account color.</summary>
     public static GuiAttribute EventAttr(Color bg) => new(Base3, bg);
 
+    /// <summary>Build a dimmed attribute for read-only free/busy blocks.</summary>
+    public static GuiAttribute FreeBusyEventAttr(Color bg) => new(Base01, bg);
+
     /// <summary>Build a cursor-highlighted event attribute for an account color.</summary>
     public static GuiAttribute EventCursorAttr(Color bg) => new(Yellow, bg);
 

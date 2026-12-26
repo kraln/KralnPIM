@@ -75,7 +75,8 @@ public static class CalDavEventMapper
             Status: status,
             Transparency: icalEvent.Transparency == TransparencyType.Transparent
                 ? Transparency.Free
-                : Transparency.Busy
+                : Transparency.Busy,
+            IsFreeBusyBlock: GetFreeBusyMarker(icalEvent) is not null
         );
     }
 

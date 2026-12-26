@@ -225,8 +225,7 @@ public sealed class GoogleCalendarProvider : IFreeBusySink
 
             if (response.Items is not null)
             {
-                // A free/busy block is the sink's own output, never a source or a user event.
-                foreach (var evt in response.Items.Where(e => CalendarMapper.GetFreeBusyMarker(e) is null))
+                foreach (var evt in response.Items)
                     upserted.Add(CalendarMapper.ToCalendarEvent(evt, AccountId, calendarId));
             }
 
@@ -281,7 +280,7 @@ public sealed class GoogleCalendarProvider : IFreeBusySink
                 {
                     if (evt.Status == "cancelled")
                         deletedIds.Add(evt.Id);
-                    else if (CalendarMapper.GetFreeBusyMarker(evt) is null)
+                    else
                         upserted.Add(CalendarMapper.ToCalendarEvent(evt, AccountId, calendarId));
                 }
             }

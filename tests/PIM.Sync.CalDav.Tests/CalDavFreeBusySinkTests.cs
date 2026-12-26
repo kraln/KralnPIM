@@ -44,7 +44,7 @@ public class CalDavFreeBusySinkTests
     }
 
     [Fact]
-    public async Task SyncEventsAsync_FullSync_SkipsMarkedBlocks()
+    public async Task SyncEventsAsync_FullSync_IncludesMarkedBlocksWithFlag()
     {
         var provider = await CreateProviderAsync(ReportResponse(
             ("/user/busyfree/kralnpim-fb-1.ics", CalDavEventMapper.ToFreeBusyICalendar("kralnpim-fb-1", Block, "Busy")),
@@ -52,8 +52,9 @@ public class CalDavFreeBusySinkTests
 
         var result = await provider.SyncEventsAsync(Block.Start, Block.End.AddDays(1), CancellationToken.None);
 
-        var evt = Assert.Single(result.Upserted);
-        Assert.Equal("dentist", evt.EventId);
+        Assert.Equal(2, result.Upserted.Count);
+        Assert.True(result.Upserted.Single(e => e.EventId == "kralnpim-fb-1").IsFreeBusyBlock);
+        Assert.False(result.Upserted.Single(e => e.EventId == "dentist").IsFreeBusyBlock);
     }
 
     [Fact]
