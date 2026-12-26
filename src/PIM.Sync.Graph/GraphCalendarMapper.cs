@@ -85,7 +85,8 @@ public static class GraphCalendarMapper
             Status: status,
             Transparency: evt.ShowAs == Microsoft.Graph.Models.FreeBusyStatus.Free
                 ? Transparency.Free
-                : Transparency.Busy
+                : Transparency.Busy,
+            IsFreeBusyBlock: IsFreeBusyBlock(evt)
         );
     }
 

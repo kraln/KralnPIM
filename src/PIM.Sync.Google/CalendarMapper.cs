@@ -62,7 +62,8 @@ public static class CalendarMapper
             Status: status,
             Transparency: string.Equals(evt.Transparency, "transparent", StringComparison.OrdinalIgnoreCase)
                 ? Transparency.Free
-                : Transparency.Busy
+                : Transparency.Busy,
+            IsFreeBusyBlock: GetFreeBusyMarker(evt) is not null
         );
     }
 

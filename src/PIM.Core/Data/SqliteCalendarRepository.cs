@@ -24,14 +24,14 @@ public sealed class SqliteCalendarRepository : ICalendarRepository
         {
             using var cmd = conn.CreateCommand();
             cmd.Transaction = transaction;
-            cmd.CommandText = """
+                cmd.CommandText = """
                 INSERT OR REPLACE INTO calendar_events
                 (event_id, account_id, calendar_id, summary, description,
                  start_time, end_time, is_all_day, location, invitees,
-                 recurrence_rule, status, transparency, synced_at)
+                 recurrence_rule, status, transparency, is_freebusy_block, synced_at)
                 VALUES (@eid, @aid, @cid, @sum, @desc,
                         @start, @end, @allDay, @loc, @inv,
-                        @rrule, @status, @transparency, @synced)
+                        @rrule, @status, @transparency, @freebusy, @synced)
                 """;
             cmd.Parameters.AddWithValue("@eid", evt.EventId);
             cmd.Parameters.AddWithValue("@aid", evt.AccountId);
@@ -46,6 +46,7 @@ public sealed class SqliteCalendarRepository : ICalendarRepository
             cmd.Parameters.AddWithValue("@rrule", (object?)evt.RecurrenceRule ?? DBNull.Value);
             cmd.Parameters.AddWithValue("@status", evt.Status.ToString());
             cmd.Parameters.AddWithValue("@transparency", evt.Transparency.ToString());
+            cmd.Parameters.AddWithValue("@freebusy", evt.IsFreeBusyBlock ? 1 : 0);
             cmd.Parameters.AddWithValue("@synced", DateTimeOffset.UtcNow.ToString("O"));
 
             await cmd.ExecuteNonQueryAsync(ct);
@@ -144,7 +145,8 @@ public sealed class SqliteCalendarRepository : ICalendarRepository
             Invitees: DeserializeList(reader, "invitees"),
             RecurrenceRule: reader.IsDBNull(reader.GetOrdinal("recurrence_rule")) ? null : reader.GetString(reader.GetOrdinal("recurrence_rule")),
             Status: Enum.Parse<EventStatus>(reader.GetString(reader.GetOrdinal("status"))),
-            Transparency: Enum.Parse<Transparency>(reader.GetString(reader.GetOrdinal("transparency")))
+            Transparency: Enum.Parse<Transparency>(reader.GetString(reader.GetOrdinal("transparency"))),
+            IsFreeBusyBlock: reader.GetInt32(reader.GetOrdinal("is_freebusy_block")) != 0
         );
     }
 

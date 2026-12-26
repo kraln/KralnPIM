@@ -28,7 +28,8 @@ public class SqliteCalendarRepositoryTests : IDisposable
         List<string>? invitees = null,
         string? recurrenceRule = null,
         EventStatus status = EventStatus.Confirmed,
-        Transparency transparency = Transparency.Busy)
+        Transparency transparency = Transparency.Busy,
+        bool isFreeBusyBlock = false)
     {
         var s = start ?? new DateTimeOffset(2025, 1, 6, 9, 0, 0, TimeSpan.Zero);
         return new CalendarEvent(
@@ -44,7 +45,8 @@ public class SqliteCalendarRepositoryTests : IDisposable
             Invitees: invitees ?? ["alice@example.com"],
             RecurrenceRule: recurrenceRule,
             Status: status,
-            Transparency: transparency
+            Transparency: transparency,
+            IsFreeBusyBlock: isFreeBusyBlock
         );
     }
 
@@ -76,6 +78,22 @@ public class SqliteCalendarRepositoryTests : IDisposable
 
         Assert.Equal(Transparency.Busy, results.Single(e => e.EventId == "busy-evt").Transparency);
         Assert.Equal(Transparency.Free, results.Single(e => e.EventId == "free-evt").Transparency);
+    }
+
+    [Fact]
+    public async Task UpsertEvents_FreeBusyBlockFlag_RoundTrips()
+    {
+        await _repo.UpsertEventsAsync([
+            MakeEvent(eventId: "block", isFreeBusyBlock: true),
+            MakeEvent(eventId: "normal"),
+        ]);
+
+        var results = await _repo.GetEventsInRangeAsync(
+            new DateTimeOffset(2025, 1, 6, 0, 0, 0, TimeSpan.Zero),
+            new DateTimeOffset(2025, 1, 7, 0, 0, 0, TimeSpan.Zero));
+
+        Assert.True(results.Single(e => e.EventId == "block").IsFreeBusyBlock);
+        Assert.False(results.Single(e => e.EventId == "normal").IsFreeBusyBlock);
     }
 
     [Fact]

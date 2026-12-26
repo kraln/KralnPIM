@@ -217,7 +217,13 @@ internal sealed class TimeGridView : View
                 endSlot = Math.Clamp(endSlot, startSlot + 1, TotalSlots);
 
                 for (var slot = startSlot; slot < endSlot; slot++)
-                    _grid[day, slot] ??= evt;
+                {
+                    var current = _grid[day, slot];
+                    // Real events win over overlapping free/busy blocks so the
+                    // original event keeps its own account color.
+                    if (current is null || (current.IsFreeBusyBlock && !evt.IsFreeBusyBlock))
+                        _grid[day, slot] = evt;
+                }
             }
         }
 
@@ -367,7 +373,9 @@ internal sealed class TimeGridView : View
                 if (evt is not null)
                 {
                     var evtBg = _accountBgColors.GetValueOrDefault(evt.AccountId, defaultBg);
-                    var evtAttr = _accountEventAttrs.GetValueOrDefault(evt.AccountId, defaultEventAttr);
+                    var evtAttr = evt.IsFreeBusyBlock
+                        ? Sol.FreeBusyEventAttr(evtBg)
+                        : _accountEventAttrs.GetValueOrDefault(evt.AccountId, defaultEventAttr);
                     var curAttr = _accountCursorAttrs.GetValueOrDefault(evt.AccountId, defaultCursorEventAttr);
 
                     var isFirstSlot = slot == 0 || _grid[day, slot - 1] != evt;
@@ -385,7 +393,9 @@ internal sealed class TimeGridView : View
                     {
                         // First slot or middle slot or single-slot: full bg + text
                         SetAttribute(isCursor ? curAttr : evtAttr);
-                        var text = isFirstSlot ? evt.Summary : "";
+                        var text = isFirstSlot
+                            ? (evt.IsFreeBusyBlock ? $"\u25cb {evt.Summary}" : evt.Summary)
+                            : "";
                         AddStr(Fit(text, colWidth));
                     }
                 }

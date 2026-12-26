@@ -18,8 +18,10 @@ public class FreeBusySinkServiceTests
         string id, DateTimeOffset start, DateTimeOffset end,
         bool allDay = false, EventStatus status = EventStatus.Confirmed,
         string accountId = "acc-1", string calendarId = "cal-source",
-        Transparency transparency = Transparency.Busy) =>
-        new(id, accountId, calendarId, "Source", null, start, end, allDay, null, [], null, status, transparency);
+        Transparency transparency = Transparency.Busy,
+        bool isFreeBusyBlock = false) =>
+        new(id, accountId, calendarId, "Source", null, start, end, allDay, null, [], null, status, transparency,
+            isFreeBusyBlock);
 
     private static BusyBlock Block(DateTimeOffset start, DateTimeOffset end) => new(start, end);
 
@@ -288,6 +290,20 @@ public class FreeBusySinkServiceTests
 
         await svc.RefreshAsync(CancellationToken.None);
 
+        await sink.Received(1).CreateBlockAsync(Arg.Any<string>(), Arg.Any<BusyBlock>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task RefreshAsync_FreeBusyBlockEvents_AreExcluded()
+    {
+        var (svc, _, calendarRepo, sink) = BuildService();
+        GivenSourceEvents(calendarRepo,
+            Event("a", BaseTime, BaseTime.AddHours(1)),
+            Event("block", BaseTime.AddHours(2), BaseTime.AddHours(3), isFreeBusyBlock: true));
+
+        await svc.RefreshAsync(CancellationToken.None);
+
+        await sink.Received(1).CreateBlockAsync("cal-sink", Block(BaseTime, BaseTime.AddHours(1)), Arg.Any<string>(), Arg.Any<CancellationToken>());
         await sink.Received(1).CreateBlockAsync(Arg.Any<string>(), Arg.Any<BusyBlock>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
     }
 

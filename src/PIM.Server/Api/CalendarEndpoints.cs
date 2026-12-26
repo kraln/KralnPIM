@@ -1,5 +1,6 @@
 using PIM.Core.Data;
 using PIM.Core.Models;
+using PIM.Core.Providers;
 using PIM.Server.Models;
 using PIM.Server.Registration;
 using PIM.Server.Services;
@@ -38,12 +39,12 @@ internal static class CalendarEndpoints
                 return Results.Json(new ErrorResponse($"Account '{evt.AccountId}' is offline."),
                     ServerJsonContext.Default.ErrorResponse, statusCode: 503);
 
-            var providers = registry.GetCalendarProviders(evt.AccountId);
-            if (providers.Count == 0)
-                return Results.Json(new ErrorResponse($"No calendar provider for account '{evt.AccountId}'."),
+            var provider = FindCalendarProvider(registry, evt.AccountId, evt.CalendarId);
+            if (provider is null)
+                return Results.Json(new ErrorResponse($"No calendar provider for calendar '{evt.CalendarId}'."),
                     ServerJsonContext.Default.ErrorResponse, statusCode: 404);
 
-            var assignedId = await providers[0].CreateEventAsync(evt, ct);
+            var assignedId = await provider.CreateEventAsync(evt, ct);
             var stored = evt with { EventId = assignedId };
             await repo.UpsertEventsAsync([stored], ct);
             await broadcaster.BroadcastAsync(new CalendarSyncEvent(stored.AccountId, 1), ct);
@@ -63,12 +64,12 @@ internal static class CalendarEndpoints
                 return Results.Json(new ErrorResponse($"Account '{evt.AccountId}' is offline."),
                     ServerJsonContext.Default.ErrorResponse, statusCode: 503);
 
-            var providers = registry.GetCalendarProviders(evt.AccountId);
-            if (providers.Count == 0)
-                return Results.Json(new ErrorResponse($"No calendar provider for account '{evt.AccountId}'."),
+            var provider = FindCalendarProvider(registry, evt.AccountId, evt.CalendarId);
+            if (provider is null)
+                return Results.Json(new ErrorResponse($"No calendar provider for calendar '{evt.CalendarId}'."),
                     ServerJsonContext.Default.ErrorResponse, statusCode: 404);
 
-            await providers[0].UpdateEventAsync(evt, ct);
+            await provider.UpdateEventAsync(evt, ct);
             await repo.UpsertEventsAsync([evt], ct);
             await broadcaster.BroadcastAsync(new CalendarSyncEvent(evt.AccountId, 1), ct);
             return Results.Ok(evt);
@@ -95,13 +96,21 @@ internal static class CalendarEndpoints
                 return Results.Json(new ErrorResponse($"Account '{evt.AccountId}' is offline."),
                     ServerJsonContext.Default.ErrorResponse, statusCode: 503);
 
-            var providers = registry.GetCalendarProviders(evt.AccountId);
-            if (providers.Count > 0)
-                await providers[0].DeleteEventAsync(eventId, ct);
+            var provider = FindCalendarProvider(registry, evt.AccountId, evt.CalendarId);
+            if (provider is not null)
+                await provider.DeleteEventAsync(eventId, ct);
 
             await repo.DeleteEventAsync(eventId, ct);
             await broadcaster.BroadcastAsync(new CalendarSyncEvent(evt.AccountId, 1), ct);
             return Results.NoContent();
         });
+    }
+
+    private static ICalendarProvider? FindCalendarProvider(
+        ProviderRegistry registry, string accountId, string calendarId)
+    {
+        var providers = registry.GetCalendarProviders(accountId);
+        return providers.FirstOrDefault(p => p.CalendarId == calendarId)
+            ?? providers.FirstOrDefault(p => string.IsNullOrEmpty(p.CalendarId));
     }
 }

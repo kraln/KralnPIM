@@ -166,6 +166,12 @@ internal sealed class CalendarTab : View
 
     private void OpenEditor(CalendarEvent? existingEvent, DateTimeOffset? suggestedStart = null)
     {
+        if (existingEvent?.IsFreeBusyBlock == true)
+        {
+            _app.ShowStatus($"Free/busy block (read-only): {existingEvent.Summary}");
+            return;
+        }
+
         // Show day context in the agenda pane
         var eventDate = existingEvent?.Start.ToLocalTime().Date ?? suggestedStart?.Date ?? DateTime.Today;
         ShowDayContext(eventDate);

@@ -326,10 +326,6 @@ public sealed class GraphCalendarProvider : IFreeBusySink
             if (evt.Type?.ToString() == "SeriesMaster")
                 continue;
 
-            // A free/busy block is the sink's own output, never a source or a user event.
-            if (GraphCalendarMapper.IsFreeBusyBlock(evt))
-                continue;
-
             // Inherit missing fields from series master
             if (evt.SeriesMasterId is not null &&
                 masters.TryGetValue(evt.SeriesMasterId, out var master))

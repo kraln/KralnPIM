@@ -22,6 +22,7 @@ public sealed class CalDavCalendarProvider : IFreeBusySink
     private CalDavClient? _client;
 
     public string AccountId { get; }
+    public string? CalendarId => _calendarId;
 
     public CalDavCalendarProvider(
         string accountId,
@@ -214,8 +215,7 @@ public sealed class CalDavCalendarProvider : IFreeBusySink
             try
             {
                 var calendar = Calendar.Load(icalData);
-                // A free/busy block is the sink's own output, never a source or a user event.
-                foreach (var icalEvent in calendar.Events.Where(e => CalDavEventMapper.GetFreeBusyMarker(e) is null))
+                foreach (var icalEvent in calendar.Events)
                 {
                     events.Add(CalDavEventMapper.ToCalendarEvent(icalEvent, AccountId, _calendarId));
                 }
