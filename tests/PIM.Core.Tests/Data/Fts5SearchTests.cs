@@ -110,6 +110,20 @@ public class Fts5SearchTests : IDisposable
     }
 
     [Fact]
+    public async Task Search_QueryWithFtsSyntaxCharacters_FindsMatches()
+    {
+        await _repo.UpsertHeadersAsync([
+            MakeHeader("msg-1", "Deployment path foo/bar"),
+            MakeHeader("msg-2", "Unrelated subject")
+        ]);
+
+        var results = await _repo.SearchAsync("foo/bar", 50);
+
+        Assert.Single(results);
+        Assert.Equal("msg-1", results[0].MessageId);
+    }
+
+    [Fact]
     public async Task Search_BySnippet_FindsMatches()
     {
         await _repo.UpsertHeadersAsync([

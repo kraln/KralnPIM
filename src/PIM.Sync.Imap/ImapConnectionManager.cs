@@ -17,6 +17,7 @@ public sealed class ImapConnectionManager : IAsyncDisposable
     private readonly string _password;
     private readonly ILogger _logger;
     private readonly SemaphoreSlim _connectLock = new(1, 1);
+    private readonly SemaphoreSlim _commandLock = new(1, 1);
 
     private ImapClient? _imapClient;
     private int _reconnectAttempt;
@@ -49,6 +50,33 @@ public sealed class ImapConnectionManager : IAsyncDisposable
         _logger = logger;
         _ignoreSslErrors = ignoreSslErrors;
         _skipCertificateRevocationCheck = skipCertificateRevocationCheck;
+    }
+
+    /// <summary>
+    /// Runs an IMAP operation while holding the per-account command lock.
+    /// MailKit's ImapClient is not thread-safe; concurrent requests must be serialized.
+    /// </summary>
+    public async Task<T> ExecuteAsync<T>(Func<ImapClient, Task<T>> action, CancellationToken ct)
+    {
+        await _commandLock.WaitAsync(ct);
+        try
+        {
+            var client = await GetImapClientAsync(ct);
+            return await action(client);
+        }
+        finally
+        {
+            _commandLock.Release();
+        }
+    }
+
+    public async Task ExecuteAsync(Func<ImapClient, Task> action, CancellationToken ct)
+    {
+        await ExecuteAsync(async client =>
+        {
+            await action(client);
+            return true;
+        }, ct);
     }
 
     public async Task<ImapClient> GetImapClientAsync(CancellationToken ct)
@@ -137,5 +165,6 @@ public sealed class ImapConnectionManager : IAsyncDisposable
             _imapClient.Dispose();
         }
         _connectLock.Dispose();
+        _commandLock.Dispose();
     }
 }
