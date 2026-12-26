@@ -217,7 +217,13 @@ internal sealed class TimeGridView : View
                 endSlot = Math.Clamp(endSlot, startSlot + 1, TotalSlots);
 
                 for (var slot = startSlot; slot < endSlot; slot++)
-                    _grid[day, slot] ??= evt;
+                {
+                    var current = _grid[day, slot];
+                    // Real events win over overlapping free/busy blocks so the
+                    // original event keeps its own account color.
+                    if (current is null || (current.IsFreeBusyBlock && !evt.IsFreeBusyBlock))
+                        _grid[day, slot] = evt;
+                }
             }
         }
 
