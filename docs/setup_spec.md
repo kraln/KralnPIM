@@ -55,7 +55,7 @@ tests/PIM.Setup.Tests/
   <ItemGroup>
     <PackageReference Include="Terminal.Gui" Version="2.0.0-develop.5043" />
     <PackageReference Include="YamlDotNet" Version="16.3.0" />
-    <PackageReference Include="MailKit" Version="4.12.0" />
+    <PackageReference Include="MailKit" Version="4.16.0" />
     <PackageReference Include="Google.Apis.Auth" Version="1.69.0" />
     <PackageReference Include="Microsoft.Identity.Client" Version="4.82.1" />
     <PackageReference Include="Microsoft.Extensions.Logging.Console" Version="10.0.3" />
@@ -197,9 +197,11 @@ Multi-step form within `AccountWizardView`. Each step validates before allowing 
 
 Selection determines subsequent steps:
 - IMAP: 4 steps (type → fields → password → auth+test)
-- Google: 3 steps (type → fields → auth+test)
-- O365: 3 steps (type → fields → auth+test)
-- CalDAV: 4 steps (type → fields → password → calendars+test)
+- Google: 4 steps (type → fields → auth+test → calendar selection)
+- O365: 4 steps (type → fields → auth+test → calendar selection)
+- CalDAV: 4 steps (type → fields → password → calendar selection)
+
+EventKit accounts are configured in YAML only; the wizard does not offer EventKit.
 
 When editing an existing account, account type is read-only (displayed but not changeable).
 
@@ -213,12 +215,14 @@ Fields vary by account type. All use `TextField` with validation on "Next".
 
   Account ID:     [personal-imap_________]    unique slug, a-z 0-9 hyphens
   Display Name:   [Personal________________]
+  Sender Name:    [John Doe________________]
   IMAP Host:      [mail.example.com________]
   IMAP Port:      [993____]
   Use TLS:        [X]
   SMTP Host:      [mail.example.com________]
   SMTP Port:      [587____]
   Username:       [user@example.com________]
+  Ignore SSL Errors: [ ]
 
                                     [Back]   [Next]   [Cancel]
 ```
@@ -226,20 +230,23 @@ Fields vary by account type. All use `TextField` with validation on "Next".
 Validation:
 - Account ID: required, `^[a-z0-9-]+$`, unique among all accounts
 - Display Name: required
+- Sender Name: optional
 - IMAP Host: required
 - IMAP Port: required, integer 1–65535
 - SMTP Host: required
 - SMTP Port: required, integer 1–65535
 - Username: required
+- Ignore SSL Errors: optional
 
 **Google:**
 ```
-  Google Account Details                              Step 2 of 3
+  Google Account Details                              Step 2 of 4
 
   Account ID:      [work-google____________]
   Display Name:    [Work (Google)___________]
-  Client ID:       [xxx.apps.googleusercontent.com___]
-  Client Secret:   [GOCSPX-xxx_____________]
+  Sender Name:     [John Doe________________]
+
+  Uses built-in Google OAuth credentials — no API registration needed.
 
                                     [Back]   [Next]   [Cancel]
 ```
@@ -247,17 +254,18 @@ Validation:
 Validation:
 - Account ID: required, `^[a-z0-9-]+$`, unique
 - Display Name: required
-- Client ID: required
-- Client Secret: required
+- Sender Name: optional
+- `client_id`/`client_secret` are optional YAML overrides; built-in defaults are used when absent
 
 **Office 365:**
 ```
-  Office 365 Account Details                          Step 2 of 3
+  Office 365 Account Details                          Step 2 of 4
 
   Account ID:      [work-o365______________]
   Display Name:    [Work (O365)_____________]
-  Tenant ID:       [xxxxxxxx-xxxx-xxxx____]
-  Client ID:       [xxxxxxxx-xxxx-xxxx____]
+  Sender Name:     [John Doe________________]
+
+  Uses built-in O365 OAuth credentials — no API registration needed.
 
                                     [Back]   [Next]   [Cancel]
 ```
@@ -265,8 +273,8 @@ Validation:
 Validation:
 - Account ID: required, `^[a-z0-9-]+$`, unique
 - Display Name: required
-- Tenant ID: required
-- Client ID: required
+- Sender Name: optional
+- `tenant_id`/`client_id` are optional YAML overrides; built-in defaults are used when absent
 
 ### 4.3 Step 3 (IMAP and CalDAV): Password
 
@@ -286,14 +294,16 @@ Validation:
 
 `TextField` with `Secret = true`. Passwords must match. Held in memory until the final step persists to DB. Used by both IMAP accounts (for IMAP/SMTP auth) and CalDAV accounts (for Basic Auth).
 
-### 4.4 Step 2b (CalDAV only): Account Details
+### 4.4 Step 2 (CalDAV only): Account Details
 
 ```
   CalDAV Account Details                              Step 2 of 4
 
   Account ID:     [my-radicale___________]    unique slug, a-z 0-9 hyphens
   Display Name:   [Radicale________________]
+  Server URL:     [https://radicale.example.com/]
   Username:       [user@example.com________]
+  Ignore SSL Errors: [ ]
 
                                     [Back]   [Next]   [Cancel]
 ```
@@ -301,84 +311,65 @@ Validation:
 Validation:
 - Account ID: required, `^[a-z0-9-]+$`, unique among all accounts
 - Display Name: required
+- Server URL: required
 - Username: required
+- Ignore SSL Errors: optional
 
-### 4.5 Step 4 (CalDAV only): Calendars & Test
+### 4.5 Step 4 (CalDAV only): Calendars
 
 ```
-  CalDAV Calendars                                    Step 4 of 4
+  Calendar Selection                             Step 4 of 4
 
-  ID                    URL
-  ────────────────────────────────────────────────────────────
-  personal              https://radicale.example.com/user/personal.ics
-  family                https://radicale.example.com/user/family.ics
+  [x] Personal
+  [ ] Family
+  [x] Busyfree  [SINK]
 
-  [A]dd   [R]emove selected
+  [Select All]  [Select None]  [Add Manually]
 
-  ── Add Calendar ─────────────────
-  Calendar ID:  [__________________]
-  CalDAV URL:   [__________________]
-                            [OK]   [Cancel]
-
-                [Run Tests]   [Skip]   [Back]   [Cancel]
+                [Back]   [Done]   [Cancel]
 ```
 
-`ListView` of calendars. "Add" opens an inline form. At least one calendar is required.
+The wizard discovers calendars from the configured server URL (PROPFIND) and lists them with checkboxes. `Space` toggles selection; `F` marks the selected calendar as a free/busy sink. "Add Manually" opens an inline calendar ID/URL form. At least one calendar is required for CalDAV accounts.
 
 Validation:
 - Calendar ID: required, non-empty
 - CalDAV URL: required, valid URI
 
-"Run Tests" initializes the DB, saves the password, and runs PROPFIND against each calendar URL.
+"Done" saves the account and password, cleans up events from deselected calendars, and returns to the account list.
 
 ### 4.6 Final Step (IMAP): Authenticate & Test
 
 ```
-  Authenticate & Test Connection                      Step 4 of 4
+  Authenticate & Test                           Step 4 of 4
 
   Press [Authenticate] to save credentials.
 
-  [ ] Initialize database
-  [ ] Save credentials
-  [ ] Test IMAP connection
-  [ ] Test SMTP connection
-
-                         [Authenticate]   [Next]   [Back]   [Cancel]
+  [Authenticate]   [Next]   [Back]   [Cancel]
 ```
 
-### 4.7 Final Step (Google / O365): Authenticate & Test
+Pressing "Authenticate" initializes the database, saves the IMAP password, and reports status. Full IMAP/SMTP connection tests are available from the account list (`T`).
+
+### 4.7 Step 3 (Google / O365): Authenticate & Test
 
 ```
-  Authenticate & Test Connection                      Step 3 of 3
+  Authenticate & Test                           Step 3 of 4
 
   Press [Authenticate] to start OAuth.
 
-  [ ] Initialize database
-  [ ] Authenticate (OAuth)
-  [ ] Verify token
-
-                         [Authenticate]   [Next]   [Back]   [Cancel]
+  [Authenticate]   [Next]   [Back]   [Cancel]
 ```
 
-The Authenticate button has default focus. When pressed, each check runs sequentially with status updates:
+The Authenticate button has default focus. When pressed, the database is initialized and the OAuth flow runs, with status updates appended to the output area. "Next" advances to the calendar selection step (Step 4 of 4).
 
-```
-  [OK]   Initialize database
-  [OK]   Authenticate (token acquired, expires in 3600s)
-  [OK]   Verify token
-
-                          [Retry]   [Done]   [Back]
-```
-
-For Google, the authenticate step runs the loopback OAuth flow (see Section 5.1). For O365, it runs the device code flow (see Section 5.2). "Next" saves the account config without testing. "Done" returns to account list.
+For Google, the authenticate step runs the loopback OAuth flow (see Section 5.1). For O365, it runs the device code flow (see Section 5.2). "Next" saves the account config and advances to calendar selection.
 
 **SaveAccount idempotency:** `SaveAccount()` is called at multiple wizard steps. To prevent duplicate account entries, after the first save for a new account, the wizard sets `_editing = account` so subsequent saves update the existing entry instead of appending.
 
 Checks per account type:
-- **IMAP**: Save password to DB → IMAP connect+auth → SMTP connect+auth
-- **Google**: Google OAuth loopback flow → verify token refresh
-- **O365**: MSAL device code flow → verify token acquisition
-- **CalDAV**: Save password to DB → PROPFIND each calendar URL
+- **IMAP**: Save password to DB (connection tests run from the account list)
+- **Google**: Google OAuth loopback flow
+- **O365**: MSAL device code flow
+- **CalDAV**: Save password to DB → discover calendars (PROPFIND)
 
 ---
 
@@ -546,7 +537,7 @@ public static PimConfig CreateDefault() => new(
 
 ### 7.2 Serialization
 
-PIM.Setup defines its own public DTO classes that mirror the private DTOs in `ConfigLoader.cs` (lines 179–237). This avoids modifying PIM.Core for a setup-only concern.
+PIM.Setup defines its own public DTO classes that mirror the private DTOs in `ConfigLoader.cs`. This avoids modifying PIM.Core for a setup-only concern.
 
 ```csharp
 public static void Save(PimConfig config, string path)
@@ -567,7 +558,7 @@ public static void Save(PimConfig config, string path)
 
 DTO property ordering must match `config.example.yaml`: accounts → ui → system → storage → server.
 
-`AccountType` and `CalendarType` enums serialize as lowercase strings (`"imap"`, `"google"`, `"office365"`, `"caldav"`). Use a `IYamlTypeConverter` or serialize via the DTO using string fields.
+`AccountType` and `CalendarType` enums serialize as lowercase strings (`"imap"`, `"google"`, `"office365"`, `"caldav"`, `"eventkit"`). Use a `IYamlTypeConverter` or serialize via the DTO using string fields.
 
 **Known limitation:** YAML comments are not preserved on round-trip. Editing an existing config that had comments will lose them.
 
@@ -579,9 +570,10 @@ Before saving, validate the in-memory config using the updated rules (extending 
 - Account IDs non-empty and unique
 - Display name required per account
 - IMAP: host, port (1–65535), smtp host, smtp port (1–65535), username all required
-- Google: client_id, client_secret required
-- O365: tenant_id, client_id required
+- Google: client_id/client_secret optional (built-in defaults)
+- O365: tenant_id/client_id optional (built-in defaults)
 - CalDAV: username required, at least one calendar with non-empty id and url
+- EventKit: calendars cannot be marked `freebusy_sink`
 - Storage db_path non-empty
 - Server ports 1–65535
 
@@ -657,7 +649,7 @@ If DB path changes, show warning: "Changing the database path will not migrate e
 ## 10. Edge Cases
 
 ### Editing accounts with existing tokens
-When editing a Google account's Client ID/Secret or an O365 account's Tenant ID/Client ID, display a warning: "Changing these credentials will invalidate existing tokens. You will need to re-authenticate after saving."
+When editing a Google account's `client_id`/`client_secret` or an O365 account's `tenant_id`/`client_id` in `config.yaml`, changing these credentials invalidates existing tokens; re-authenticate after saving.
 
 ### Re-authentication
 Connection test detects expired/revoked tokens and offers: "Token expired. Re-authenticate now? [Yes] [No]". "Yes" runs the OAuth flow. The new token overwrites the old via `INSERT OR REPLACE` in `oauth_tokens`.
@@ -736,10 +728,10 @@ Displayed in the status bar when "Next" or "Save" is pressed. The form stays on 
 - [ ] `dotnet test PIM.slnx` passes all PIM.Setup.Tests
 - [ ] First-run: creates `~/.pim/config.yaml` and `~/.pim/pim.db` from scratch
 - [ ] Existing config loads, edits round-trip, saves without data loss (except YAML comments)
-- [ ] IMAP wizard: collects all fields, stores password in DB, tests IMAP + SMTP connection
-- [ ] Google wizard: collects Client ID/Secret, completes loopback OAuth, token in DB
-- [ ] O365 wizard: collects Tenant/Client ID, completes device code flow, token in DB
-- [ ] CalDAV wizard: collects username, password, calendar URLs, tests PROPFIND per calendar
+- [ ] IMAP wizard: collects all fields, stores password in DB (connection tests available from the account list)
+- [ ] Google wizard: uses built-in credentials, completes loopback OAuth, token in DB, selects calendars
+- [ ] O365 wizard: uses built-in credentials, completes device code flow, token in DB, selects calendars
+- [ ] CalDAV wizard: collects server URL, username, password, discovers calendars (PROPFIND), selects calendars
 - [ ] All settings forms (UI, System, Storage, Server) load, edit, save correctly
 - [ ] Account removal cleans up DB credentials
 - [ ] Connection tests show clear pass/fail with specific error messages
@@ -760,9 +752,9 @@ CalDAV becoming a first-class account type requires changes outside PIM.Setup. T
 
 **`PimConfig.cs`:**
 
-Add `CalDav` to the `AccountType` enum:
+Add `CalDav` to the `AccountType` enum (current enum also includes `EventKit`):
 ```csharp
-public enum AccountType { Imap, Google, Office365, CalDav }
+public enum AccountType { Imap, Google, Office365, CalDav, EventKit }
 ```
 
 CalDAV accounts use the existing `AccountConfig` record. The relevant fields are:

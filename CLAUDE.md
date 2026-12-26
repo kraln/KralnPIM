@@ -9,6 +9,20 @@ dotnet test PIM.slnx
 
 All code must compile with zero errors and zero warnings (except the known IL3050 AOT warning in PIM.Core/Config/ConfigLoader.cs from YamlDotNet reflection).
 
+## MR/PR Descriptions
+
+Use this three-part layout, separated by `--` lines. Do not include a changed-file list.
+
+```text
+current status/situation
+--
+
+the issue/problem/conflict/desired activity
+--
+
+what this changeset solves/improves/fixes
+```
+
 ## Project Conventions
 
 - **.NET 10**, solution file is `PIM.slnx` (not `.sln`)
@@ -23,7 +37,8 @@ All code must compile with zero errors and zero warnings (except the known IL305
 ## Architecture
 
 - `PIM.Core` — shared kernel: models, interfaces, config, repositories, serialization
-- `PIM.Sync.*` — provider implementations (Google, IMAP, O365, CalDAV), each references PIM.Core
+- `PIM.Sync.*` — provider implementations (Google, IMAP, O365, CalDAV, EventKit), each references PIM.Core
+- `PIM.Sync.EventKit` — read-only macOS EventKit calendar provider; shells out to `eventkit-cli` (macOS TCC auth), cannot be a free/busy sink
 - `PIM.SystemInfo` — system providers: power (Linux `/sys/`), weather (Open-Meteo), clock (TimeZoneInfo)
 - `PIM.Search` — unified search: local FTS5 via `IEmailRepository.SearchAsync`, deep search fans out to all `IMailProvider.RemoteSearchAsync` in parallel with MessageId dedup
 - `PIM.Server` — ASP.NET Core Minimal API daemon: REST (port 9400) + WebSocket (port 9401) on a single Kestrel host with dual listeners
@@ -49,6 +64,7 @@ All code must compile with zero errors and zero warnings (except the known IL305
 - MimeKit normalizes `InReplyTo` by stripping angle brackets from message IDs
 - Gmail delta sync: `DeltaSyncAsync` catches both 404 (NotFound) and 410 (Gone) from history API — falls back to `FullSyncAsync` with 30-day window. `FullSyncAsync` saves the current history ID from `users.getProfile` (not stale per-message history IDs)
 - Calendar providers skip sync entirely when `_allowedCalendarIds` is null or empty — prevents syncing unwanted calendars (e.g., auto-discovered holiday calendars)
+- Free/busy sinks are calendars flagged `freebusy_sink: true`; `FreeBusySinkService` reconciles marked blocks after each sync cycle. Providers that can hold a sink implement `IFreeBusySink` (Google, Graph, CalDAV); EventKit is read-only
 - All-day events: all three mappers (Google, Graph, CalDAV) store dates with `TimeZoneInfo.Local.GetUtcOffset()` so midnight stays midnight in the local timezone. TUI `TimeGridView` renders all-day events in a dedicated banner row between the forecast header and time slots
 - Agenda/upcoming views: `AgendaListView.BuildRows` clamps event start dates before today to today — multi-day events spanning into today appear under "Today" instead of their original start date. The SQL query `WHERE start_time < @end AND end_time > @start` correctly returns overlapping events
 - `GoogleAuthFlow.AuthorizeAsync` (PIM.Setup) and `GoogleOAuthHelper.AuthorizeAsync` (PIM.Sync.Google) both take `Action<string>? onAuthUrl` callback — callers get the auth URL for explicit browser/clipboard control instead of auto-launch. `TryOpenBrowser` and `TryCopyToClipboard` are `internal static` in PIM.Setup; `TryOpenBrowser` also in `TuiApp`

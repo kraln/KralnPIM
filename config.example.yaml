@@ -56,6 +56,16 @@ accounts:
         # Optional: title of each block. Default "Busy".
         # freebusy_title: "Busy"
 
+  - id: "mac-calendar"
+    type: eventkit
+    display_name: "Mac Calendar"
+    # Read-only, macOS-only provider backed by eventkit-cli (defaults to
+    # "eventkit-cli" on PATH). EventKit calendars cannot be free/busy sinks.
+    # eventkit_binary_path: "/usr/local/bin/eventkit-cli"
+    calendars:
+      - id: "95F7B68E-5453-448C-82E4-89C1685DF07C"
+        type: eventkit
+
 ui:
   timezone_primary: "America/New_York"
   timezone_secondary: "Europe/London"
