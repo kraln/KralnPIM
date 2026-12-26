@@ -7,7 +7,7 @@ using PIM.Core.Providers;
 
 namespace PIM.Sync.CalDav;
 
-public sealed class CalDavCalendarProvider : ICalendarProvider
+public sealed class CalDavCalendarProvider : IFreeBusySink
 {
     private const string ResourceType = "calendar";
     private const string EtagResourcePrefix = "calendar-etags:";
@@ -113,6 +113,50 @@ public sealed class CalDavCalendarProvider : ICalendarProvider
         _logger.LogInformation("Deleted CalDAV event {EventId}", eventId);
     }
 
+    public async Task<List<SinkBlock>> ListBlocksAsync(
+        string calendarId, DateTimeOffset rangeStart, DateTimeOffset rangeEnd, CancellationToken ct)
+    {
+        EnsureCalendar(calendarId);
+
+        var eventData = await _client!.GetAllEventsAsync(rangeStart, rangeEnd, ct);
+        var blocks = new List<SinkBlock>();
+        foreach (var (href, icalData) in eventData)
+        {
+            var icalEvent = Calendar.Load(icalData).Events.FirstOrDefault();
+            if (icalEvent is not null && CalDavEventMapper.GetFreeBusyMarker(icalEvent) is not null)
+                blocks.Add(CalDavEventMapper.ToSinkBlock(icalEvent, href));
+        }
+
+        return blocks;
+    }
+
+    public async Task CreateBlockAsync(string calendarId, BusyBlock block, string title, CancellationToken ct)
+    {
+        EnsureCalendar(calendarId);
+
+        var uid = $"kralnpim-fb-{Guid.NewGuid():N}";
+        await _client!.PutEventAsync($"{uid}.ics", CalDavEventMapper.ToFreeBusyICalendar(uid, block, title), ct);
+
+        _logger.LogDebug("Created free/busy block {Start}–{End} on {CalendarId}", block.Start, block.End, calendarId);
+    }
+
+    /// The event id of a CalDAV block is its href, so a block created by any client is addressable.
+    public async Task DeleteBlockAsync(string calendarId, string eventId, CancellationToken ct)
+    {
+        EnsureCalendar(calendarId);
+
+        await _client!.DeleteHrefAsync(eventId, ct);
+
+        _logger.LogDebug("Deleted free/busy block {Href} on {CalendarId}", eventId, calendarId);
+    }
+
+    private void EnsureCalendar(string calendarId)
+    {
+        EnsureClient();
+        if (calendarId != _calendarId)
+            throw new ArgumentException($"Provider serves calendar '{_calendarId}', not '{calendarId}'.", nameof(calendarId));
+    }
+
     private async Task<SyncResult<CalendarEvent>> FullSyncAsync(
         string? currentCtag, DateTimeOffset rangeStart, DateTimeOffset rangeEnd, CancellationToken ct)
     {
@@ -170,7 +214,8 @@ public sealed class CalDavCalendarProvider : ICalendarProvider
             try
             {
                 var calendar = Calendar.Load(icalData);
-                foreach (var icalEvent in calendar.Events)
+                // A free/busy block is the sink's own output, never a source or a user event.
+                foreach (var icalEvent in calendar.Events.Where(e => CalDavEventMapper.GetFreeBusyMarker(e) is null))
                 {
                     events.Add(CalDavEventMapper.ToCalendarEvent(icalEvent, AccountId, _calendarId));
                 }

@@ -145,12 +145,25 @@ public sealed class CalDavClient
         _logger.LogDebug("PUT event to {Href}", href);
     }
 
-    public async Task DeleteEventAsync(string href, CancellationToken ct)
+    public Task DeleteEventAsync(string href, CancellationToken ct) =>
+        DeleteHrefAsync(href, ct);
+
+    /// Deletes the resource at <paramref name="href"/>, relative to the calendar URL or absolute on its host.
+    public async Task DeleteHrefAsync(string href, CancellationToken ct)
     {
         var url = new Uri(_calendarUrl, href);
         var request = new HttpRequestMessage(HttpMethod.Delete, url);
 
         var response = await _httpClient.SendAsync(request, ct);
+
+        // A 404 means the event is already gone — that is the post-condition we want,
+        // so treat DELETE as idempotent rather than failing on stale shadow entries.
+        if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
+        {
+            _logger.LogDebug("DELETE event at {Href}: already absent (404)", href);
+            return;
+        }
+
         response.EnsureSuccessStatusCode();
 
         _logger.LogDebug("DELETE event at {Href}", href);

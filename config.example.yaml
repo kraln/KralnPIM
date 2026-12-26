@@ -21,7 +21,14 @@ accounts:
     type: office365
     display_name: "Work (O365)"
     # Uses built-in OAuth credentials — no client_id/tenant_id needed
-    calendars: []
+    calendars:
+      # A free/busy sink can also be a shared calendar. The daemon writes
+      # marked blocks into it and never changes the other events, which
+      # stay visible but do not count as busy for any sink.
+      - id: "AAMkAGI2...family-calendar-id"
+        type: office365
+        freebusy_sink: true
+        freebusy_title: "John busy"
 
   - id: "my-radicale"
     type: caldav
@@ -35,6 +42,29 @@ accounts:
       - id: "family"
         type: caldav
         url: "https://radicale.example.com/user/family.ics"
+      # A free/busy sink: the daemon writes anonymized busy blocks, aggregated
+      # from every other (non-sink) calendar across all accounts, into this
+      # calendar. Each block carries a hidden marker; the daemon only changes
+      # marked blocks. Create the collection first (e.g. via MKCALENDAR).
+      - id: "busyfree"
+        type: caldav
+        url: "https://radicale.example.com/user/busyfree/"
+        freebusy_sink: true
+        # Optional: exclude all-day events from this sink's aggregation. Useful
+        # when birthday/holiday calendars mark their events busy at the source.
+        # freebusy_ignore_all_day: true
+        # Optional: title of each block. Default "Busy".
+        # freebusy_title: "Busy"
+
+  - id: "mac-calendar"
+    type: eventkit
+    display_name: "Mac Calendar"
+    # Read-only, macOS-only provider backed by eventkit-cli (defaults to
+    # "eventkit-cli" on PATH). EventKit calendars cannot be free/busy sinks.
+    # eventkit_binary_path: "/usr/local/bin/eventkit-cli"
+    calendars:
+      - id: "95F7B68E-5453-448C-82E4-89C1685DF07C"
+        type: eventkit
 
 ui:
   timezone_primary: "America/New_York"

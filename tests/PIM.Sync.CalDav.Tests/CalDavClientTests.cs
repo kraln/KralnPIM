@@ -324,6 +324,19 @@ public class CalDavClientTests
     }
 
     [Fact]
+    public async Task DeleteEventAsync_TreatsNotFoundAsSuccess()
+    {
+        var handler = new MockHttpHandler((_, _) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound)));
+
+        var httpClient = new HttpClient(handler);
+        var client = new CalDavClient(httpClient, CalendarUrl, "user", "pass", NullLogger.Instance);
+
+        // A stale shadow entry pointing at an already-deleted event must not throw.
+        await client.DeleteEventAsync("already-gone.ics", CancellationToken.None);
+    }
+
+    [Fact]
     public async Task GetAllEventsAsync_SendsCalendarQueryWithTimeRange()
     {
         var responseXml = """

@@ -144,6 +144,40 @@ public class CalDavEventMapperTests
     }
 
     [Fact]
+    public void ToCalendarEvent_TransparentEvent_MapsToFree()
+    {
+        var evt = new ICalEvent
+        {
+            Uid = "evt-free",
+            Summary = "Birthday",
+            Transparency = TransparencyType.Transparent,
+            DtStart = new CalDateTime(2024, 1, 1, 9, 0, 0, "UTC"),
+            DtEnd = new CalDateTime(2024, 1, 1, 10, 0, 0, "UTC"),
+        };
+
+        var result = CalDavEventMapper.ToCalendarEvent(evt, AccountId, CalendarId);
+
+        Assert.Equal(Transparency.Free, result.Transparency);
+    }
+
+    [Fact]
+    public void ToCalendarEvent_OpaqueEvent_MapsToBusy()
+    {
+        var evt = new ICalEvent
+        {
+            Uid = "evt-busy",
+            Summary = "Meeting",
+            Transparency = TransparencyType.Opaque,
+            DtStart = new CalDateTime(2024, 1, 1, 9, 0, 0, "UTC"),
+            DtEnd = new CalDateTime(2024, 1, 1, 10, 0, 0, "UTC"),
+        };
+
+        var result = CalDavEventMapper.ToCalendarEvent(evt, AccountId, CalendarId);
+
+        Assert.Equal(Transparency.Busy, result.Transparency);
+    }
+
+    [Fact]
     public void ToCalendarEvent_WithAttendees_ExtractsEmails()
     {
         var evt = new ICalEvent
@@ -427,5 +461,45 @@ public class CalDavEventMapperTests
         Assert.Equal("parse1", parsed.Uid);
         Assert.Equal("Parseable", parsed.Summary);
         Assert.Equal(2, parsed.Attendees.Count);
+    }
+
+    private static readonly BusyBlock FreeBusyBlock = new(
+        new DateTimeOffset(2026, 11, 9, 9, 0, 0, TimeSpan.Zero),
+        new DateTimeOffset(2026, 11, 9, 10, 0, 0, TimeSpan.Zero));
+
+    [Fact]
+    public void ToFreeBusyICalendar_ThenToSinkBlock_RecoversMarkerAndTimes()
+    {
+        var ics = CalDavEventMapper.ToFreeBusyICalendar("kralnpim-fb-1", FreeBusyBlock, "Jeff busy");
+        var icalEvent = Calendar.Load(ics).Events.Single();
+
+        var block = CalDavEventMapper.ToSinkBlock(icalEvent, "/cal/kralnpim-fb-1.ics");
+
+        Assert.Equal("/cal/kralnpim-fb-1.ics", block.EventId);
+        Assert.Equal(FreeBusyBlock, block.Marked);
+        Assert.Equal(FreeBusyBlock.Start, block.Start);
+        Assert.Equal(FreeBusyBlock.End, block.End);
+        Assert.Equal("Jeff busy", block.Title);
+    }
+
+    [Fact]
+    public void ToFreeBusyICalendar_IsOpaqueWithTitleAndNoAlarm()
+    {
+        var icalEvent = Calendar.Load(CalDavEventMapper.ToFreeBusyICalendar("u", FreeBusyBlock, "Jeff busy")).Events.Single();
+
+        Assert.Equal("Jeff busy", icalEvent.Summary);
+        Assert.Equal(TransparencyType.Opaque, icalEvent.Transparency);
+        Assert.Empty(icalEvent.Alarms);
+        Assert.Null(icalEvent.Description);
+        Assert.Null(icalEvent.Location);
+        Assert.Empty(icalEvent.Attendees);
+    }
+
+    [Fact]
+    public void GetFreeBusyMarker_OrdinaryEvent_ReturnsNull()
+    {
+        var evt = new ICalEvent { Uid = "evt1", Summary = "Dentist" };
+
+        Assert.Null(CalDavEventMapper.GetFreeBusyMarker(evt));
     }
 }

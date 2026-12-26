@@ -9,7 +9,7 @@ using GraphEvent = Microsoft.Graph.Models.Event;
 
 namespace PIM.Sync.Graph;
 
-public sealed class GraphCalendarProvider : ICalendarProvider
+public sealed class GraphCalendarProvider : IFreeBusySink
 {
     private const string ResourceType = "calendar";
 
@@ -131,6 +131,64 @@ public sealed class GraphCalendarProvider : ICalendarProvider
         catch (ODataError ex) when (ex.ResponseStatusCode == 404)
         {
             _logger.LogWarning("Event {EventId} not found", eventId);
+        }
+    }
+
+    public async Task<List<SinkBlock>> ListBlocksAsync(
+        string calendarId, DateTimeOffset rangeStart, DateTimeOffset rangeEnd, CancellationToken ct)
+    {
+        EnsureClient();
+
+        var blocks = new List<SinkBlock>();
+        var response = await _client!.Me.Calendars[calendarId].CalendarView.GetAsync(config =>
+        {
+            config.QueryParameters.StartDateTime = rangeStart.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'");
+            config.QueryParameters.EndDateTime = rangeEnd.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'");
+            // Graph cannot filter on transactionId, so the filter runs here.
+            config.QueryParameters.Select = ["id", "subject", "start", "end", "transactionId"];
+            config.QueryParameters.Top = 500;
+        }, ct);
+
+        while (response is not null)
+        {
+            blocks.AddRange(response.Value?
+                .Where(GraphCalendarMapper.IsFreeBusyBlock)
+                .Select(GraphCalendarMapper.ToSinkBlock) ?? []);
+
+            if (response.OdataNextLink is null)
+                break;
+
+            response = await _client.Me.Calendars[calendarId].CalendarView
+                .WithUrl(response.OdataNextLink)
+                .GetAsync(cancellationToken: ct);
+        }
+
+        return blocks;
+    }
+
+    public async Task CreateBlockAsync(string calendarId, BusyBlock block, string title, CancellationToken ct)
+    {
+        EnsureClient();
+
+        await _client!.Me.Calendars[calendarId].Events
+            .PostAsync(GraphCalendarMapper.ToFreeBusyEvent(block, title), cancellationToken: ct);
+
+        _logger.LogDebug("Created free/busy block {Start}–{End} on calendar {CalendarId}",
+            block.Start, block.End, calendarId);
+    }
+
+    public async Task DeleteBlockAsync(string calendarId, string eventId, CancellationToken ct)
+    {
+        EnsureClient();
+
+        try
+        {
+            await _client!.Me.Calendars[calendarId].Events[eventId].DeleteAsync(cancellationToken: ct);
+            _logger.LogDebug("Deleted free/busy block {EventId} on calendar {CalendarId}", eventId, calendarId);
+        }
+        catch (ODataError ex) when (ex.ResponseStatusCode == 404)
+        {
+            _logger.LogDebug("Free/busy block {EventId} already absent", eventId);
         }
     }
 
@@ -266,6 +324,10 @@ public sealed class GraphCalendarProvider : ICalendarProvider
         {
             // Skip series masters — we only want the occurrences with real dates
             if (evt.Type?.ToString() == "SeriesMaster")
+                continue;
+
+            // A free/busy block is the sink's own output, never a source or a user event.
+            if (GraphCalendarMapper.IsFreeBusyBlock(evt))
                 continue;
 
             // Inherit missing fields from series master

@@ -3,6 +3,7 @@ using Ical.Net.CalendarComponents;
 using Ical.Net.DataTypes;
 using Ical.Net.Serialization;
 using PIM.Core.Models;
+using PIM.Core.Providers;
 using ICalEvent = Ical.Net.CalendarComponents.CalendarEvent;
 using PimEvent = PIM.Core.Models.CalendarEvent;
 using PimEventStatus = PIM.Core.Models.EventStatus;
@@ -11,6 +12,39 @@ namespace PIM.Sync.CalDav;
 
 public static class CalDavEventMapper
 {
+    internal const string FreeBusyMarkerProperty = "X-KRALNPIM-FREEBUSY";
+
+    internal static string? GetFreeBusyMarker(ICalEvent icalEvent) =>
+        icalEvent.Properties.Get<string>(FreeBusyMarkerProperty);
+
+    public static string ToFreeBusyICalendar(string uid, BusyBlock block, string title)
+    {
+        var calendar = new Calendar();
+        calendar.Properties.Add(new CalendarProperty("PRODID", "-//KralnPIM//CalDAV//EN"));
+
+        // No VALARM: a block never raises a reminder.
+        var icalEvent = new ICalEvent
+        {
+            Uid = uid,
+            Summary = title,
+            Status = "CONFIRMED",
+            Transparency = TransparencyType.Opaque,
+            DtStart = new CalDateTime(block.Start.UtcDateTime, "UTC"),
+            DtEnd = new CalDateTime(block.End.UtcDateTime, "UTC"),
+        };
+        icalEvent.AddProperty(FreeBusyMarkerProperty, FreeBusyMarker.ToMarker(block));
+
+        calendar.Events.Add(icalEvent);
+        return new CalendarSerializer().SerializeToString(calendar);
+    }
+
+    internal static SinkBlock ToSinkBlock(ICalEvent icalEvent, string href)
+    {
+        var (start, end, _) = ParseDateTimes(icalEvent);
+        return new SinkBlock(href, start.ToUniversalTime(), end.ToUniversalTime(), icalEvent.Summary ?? "",
+            FreeBusyMarker.Parse(GetFreeBusyMarker(icalEvent)));
+    }
+
     public static PimEvent ToCalendarEvent(ICalEvent icalEvent, string accountId, string calendarId)
     {
         var (start, end, isAllDay) = ParseDateTimes(icalEvent);
@@ -38,7 +72,10 @@ public static class CalDavEventMapper
             Location: icalEvent.Location,
             Invitees: invitees,
             RecurrenceRule: recurrenceRule,
-            Status: status
+            Status: status,
+            Transparency: icalEvent.Transparency == TransparencyType.Transparent
+                ? Transparency.Free
+                : Transparency.Busy
         );
     }
 

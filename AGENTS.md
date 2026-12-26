@@ -1,4 +1,4 @@
-# CLAUDE.md
+# AGENTS.md
 
 ## Build & Test
 
@@ -23,7 +23,8 @@ All code must compile with zero errors and zero warnings (except the known IL305
 ## Architecture
 
 - `PIM.Core` — shared kernel: models, interfaces, config, repositories, serialization
-- `PIM.Sync.*` — provider implementations (Google, IMAP, O365, CalDAV), each references PIM.Core
+- `PIM.Sync.*` — provider implementations (Google, IMAP, O365, CalDAV, EventKit), each references PIM.Core
+- `PIM.Sync.EventKit` — read-only macOS EventKit calendar provider; shells out to `eventkit-cli` (macOS TCC auth), cannot be a free/busy sink
 - `PIM.SystemInfo` — system providers: power (Linux `/sys/`), weather (Open-Meteo), clock (TimeZoneInfo)
 - `PIM.Search` — unified search: local FTS5 via `IEmailRepository.SearchAsync`, deep search fans out to all `IMailProvider.RemoteSearchAsync` in parallel with MessageId dedup
 - `PIM.Server` — ASP.NET Core Minimal API daemon: REST (port 9400) + WebSocket (port 9401) on a single Kestrel host with dual listeners
@@ -49,6 +50,7 @@ All code must compile with zero errors and zero warnings (except the known IL305
 - MimeKit normalizes `InReplyTo` by stripping angle brackets from message IDs
 - Gmail delta sync: `DeltaSyncAsync` catches both 404 (NotFound) and 410 (Gone) from history API — falls back to `FullSyncAsync` with 30-day window. `FullSyncAsync` saves the current history ID from `users.getProfile` (not stale per-message history IDs)
 - Calendar providers skip sync entirely when `_allowedCalendarIds` is null or empty — prevents syncing unwanted calendars (e.g., auto-discovered holiday calendars)
+- Free/busy sinks are calendars flagged `freebusy_sink: true`; `FreeBusySinkService` reconciles marked blocks after each sync cycle. Providers that can hold a sink implement `IFreeBusySink` (Google, Graph, CalDAV); EventKit is read-only
 - All-day events: all three mappers (Google, Graph, CalDAV) store dates with `TimeZoneInfo.Local.GetUtcOffset()` so midnight stays midnight in the local timezone. TUI `TimeGridView` renders all-day events in a dedicated banner row between the forecast header and time slots
 - Agenda/upcoming views: `AgendaListView.BuildRows` clamps event start dates before today to today — multi-day events spanning into today appear under "Today" instead of their original start date. The SQL query `WHERE start_time < @end AND end_time > @start` correctly returns overlapping events
 - `GoogleAuthFlow.AuthorizeAsync` (PIM.Setup) and `GoogleOAuthHelper.AuthorizeAsync` (PIM.Sync.Google) both take `Action<string>? onAuthUrl` callback — callers get the auth URL for explicit browser/clipboard control instead of auto-launch. `TryOpenBrowser` and `TryCopyToClipboard` are `internal static` in PIM.Setup; `TryOpenBrowser` also in `TuiApp`
@@ -78,5 +80,5 @@ All code must compile with zero errors and zero warnings (except the known IL305
 - Terminal.Gui v2 ListView type-ahead search consumes letter keys in `OnKeyDown()` before `KeyDown` event fires — disable with `list.KeystrokeNavigator.Matcher = new NoTypeAheadMatcher()` (implements `ICollectionNavigatorMatcher`, returns `false` for `IsCompatibleKey`); `NoTypeAheadMatcher` defined in `PIM.Setup.Views` and `PIM.Tui` namespaces
 - Terminal.Gui v2 async UI updates: after `await`, continuations run on thread pool — must marshal back with `App?.Invoke(() => { ... })` before modifying UI state (ObservableCollections, Labels, etc.)
 - `ComboBox` is deprecated in Terminal.Gui v2 but still functional — produces warnings only
-- Terminal.Gui v2 `TextView` with `ReadOnly = true` does not render (content is invisible). Workaround: use `ReadOnly = false` with `CanFocus = false` to prevent user interaction. Confirmed in `sandbox/reader_test/`
+- Terminal.Gui v2 `TextView` with `ReadOnly = true` does not render (content is invisible). Workaround: use `ReadOnly = false` with `CanFocus = false` to prevent user interaction.
 - Terminal.Gui v2 emoji/wide char rendering: `AddStr` uses `GetColumns()` (wcwidth port) for cursor advancement, but many emoji have wrong width — VS16 (`\ufe0f`) suffix is never counted, and some supplementary plane chars (U+1F324–1F328, U+1F32B–1F32C, U+1F321) report cols=1 but render as 2. Only use emoji verified in `sandbox/emoji_test/`. Safe emoji (str.Length matches terminal display width): 🌅 `\U0001f305`, 🌇 `\U0001f307`, 🌞 `\U0001f31e`, ⛅ `\u26c5`, ☁ `\u2601` (no VS16!), ⛈ `\u26c8`, ❄ `\u2744` (no VS16!), 💧 `\U0001f4a7`, 🧊 `\U0001f9ca`, 🌈 `\U0001f308`, ⚡ `\u26a1`, 🌙 `\U0001f319`, ⚑ `\u2691`. Never use `\ufe0f` suffix.

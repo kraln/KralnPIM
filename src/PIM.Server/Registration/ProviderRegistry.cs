@@ -11,7 +11,13 @@ using PIM.Sync.Imap;
 
 namespace PIM.Server.Registration;
 
-public sealed record SinkInfo(string AccountId, string CalendarId, ICalendarProvider Provider);
+public sealed record SinkInfo(string AccountId, string CalendarId, IFreeBusySink Provider, bool IgnoreAllDay = false, string Title = SinkInfo.DefaultTitle)
+{
+    public const string DefaultTitle = "Busy";
+
+    internal static SinkInfo FromConfig(string accountId, CalendarSourceConfig cal, IFreeBusySink provider) =>
+        new(accountId, cal.Id, provider, cal.FreebusyIgnoreAllDay == true, cal.FreebusyTitle ?? DefaultTitle);
+}
 
 public class ProviderRegistry
 {
@@ -38,9 +44,6 @@ public class ProviderRegistry
         _calendarProviders.Values.SelectMany(p => p).ToList();
 
     public virtual IReadOnlyList<SinkInfo> Sinks => _sinkProviders.Values.ToList();
-
-    public virtual bool IsSink(string accountId, string calendarId) =>
-        _sinkProviders.ContainsKey(SinkKey(accountId, calendarId));
 
     private static string SinkKey(string accountId, string calendarId) => $"{accountId}:{calendarId}";
 
@@ -91,31 +94,6 @@ public class ProviderRegistry
             foreach (var provider in calProviders)
             {
                 await AuthenticateOneAsync(accountId, "calendar", provider.AuthenticateAsync, statusTracker, ct);
-            }
-        }
-
-        // Sink providers that aren't shared with _calendarProviders (CalDav sinks) still need auth.
-        foreach (var sink in _sinkProviders.Values)
-        {
-            var alreadyAuthed = _calendarProviders.GetValueOrDefault(sink.AccountId)?.Contains(sink.Provider) == true;
-            if (alreadyAuthed)
-                continue;
-
-            try
-            {
-                _logger.LogInformation("Authenticating free/busy sink provider for {AccountId}/{CalendarId}", sink.AccountId, sink.CalendarId);
-                await sink.Provider.AuthenticateAsync(ct);
-                statusTracker.MarkOnline(sink.AccountId);
-            }
-            catch (ReauthorizationRequiredException)
-            {
-                _logger.LogWarning("Sink {AccountId}/{CalendarId} requires re-authorization", sink.AccountId, sink.CalendarId);
-                statusTracker.MarkOffline(sink.AccountId, OfflineReason.AuthRequired);
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                _logger.LogError(ex, "Failed to authenticate sink provider for {AccountId}/{CalendarId}, marking offline", sink.AccountId, sink.CalendarId);
-                statusTracker.MarkOffline(sink.AccountId, OfflineReason.Error);
             }
         }
     }
@@ -262,8 +240,9 @@ public class ProviderRegistry
         _googleCredManagers[account.Id] = credMgr;
 
         var rateLimiter = new TokenBucketRateLimiter(250, 250);
+        // A sink calendar is also synced, so its other events stay visible.
+        // Sync drops the sink's own blocks through their marker.
         var allowedCalendarIds = account.Calendars?
-            .Where(c => c.FreebusySink != true)
             .Select(c => c.Id)
             .ToHashSet();
 
@@ -279,7 +258,7 @@ public class ProviderRegistry
         _calendarProviders[account.Id] = [calendarProvider];
 
         foreach (var sink in account.Calendars?.Where(c => c.FreebusySink == true) ?? [])
-            _sinkProviders[SinkKey(account.Id, sink.Id)] = new SinkInfo(account.Id, sink.Id, calendarProvider);
+            _sinkProviders[SinkKey(account.Id, sink.Id)] = SinkInfo.FromConfig(account.Id, sink, calendarProvider);
     }
 
     private void BuildGraphProviders(
@@ -293,8 +272,9 @@ public class ProviderRegistry
         var graphAuth = new GraphAuthProvider(
             account.Id, o365ClientId, o365TenantId,
             authRepo, loggerFactory.CreateLogger<GraphAuthProvider>());
+        // A sink calendar is also synced, so its other events stay visible.
+        // Sync drops the sink's own blocks through their marker.
         var allowedCalendarIds = account.Calendars?
-            .Where(c => c.FreebusySink != true)
             .Select(c => c.Id)
             .ToHashSet();
 
@@ -310,7 +290,7 @@ public class ProviderRegistry
         _calendarProviders[account.Id] = [calendarProvider];
 
         foreach (var sink in account.Calendars?.Where(c => c.FreebusySink == true) ?? [])
-            _sinkProviders[SinkKey(account.Id, sink.Id)] = new SinkInfo(account.Id, sink.Id, calendarProvider);
+            _sinkProviders[SinkKey(account.Id, sink.Id)] = SinkInfo.FromConfig(account.Id, sink, calendarProvider);
     }
 
     private async Task BuildImapProvidersAsync(
@@ -383,10 +363,9 @@ public class ProviderRegistry
                     account.Username!, authRepo, syncStateRepo,
                     httpClient, loggerFactory.CreateLogger<CalDavCalendarProvider>());
 
+                calendars.Add(provider);
                 if (calConfig.FreebusySink == true)
-                    _sinkProviders[SinkKey(account.Id, calConfig.Id)] = new SinkInfo(account.Id, calConfig.Id, provider);
-                else
-                    calendars.Add(provider);
+                    _sinkProviders[SinkKey(account.Id, calConfig.Id)] = SinkInfo.FromConfig(account.Id, calConfig, provider);
             }
         }
 
@@ -398,7 +377,7 @@ public class ProviderRegistry
     {
         var binaryPath = account.EventKitBinaryPath ?? "eventkit-cli";
         var allowedCalendarIds = account.Calendars?
-            .Where(c => c.Type == CalendarType.EventKit && c.FreebusySink != true)
+            .Where(c => c.Type == CalendarType.EventKit)
             .Select(c => c.Id)
             .ToHashSet();
 
@@ -406,8 +385,5 @@ public class ProviderRegistry
             account.Id, binaryPath, allowedCalendarIds, loggerFactory);
 
         _calendarProviders[account.Id] = [provider];
-
-        foreach (var sink in account.Calendars?.Where(c => c.Type == CalendarType.EventKit && c.FreebusySink == true) ?? [])
-            _sinkProviders[SinkKey(account.Id, sink.Id)] = new SinkInfo(account.Id, sink.Id, provider);
     }
 }

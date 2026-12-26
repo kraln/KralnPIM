@@ -33,9 +33,11 @@ PIM.slnx
 │   ├── PIM.Sync.Google/       # Gmail + Google Calendar provider
 │   ├── PIM.Sync.Graph/        # Office365 Mail + Calendar provider
 │   ├── PIM.Sync.CalDav/       # CalDAV (Radicale) provider
+│   ├── PIM.Sync.EventKit/     # Read-only macOS EventKit calendar provider (eventkit-cli)
 │   ├── PIM.Search/            # Local + remote search orchestration
 │   ├── PIM.Server/            # Daemon host: REST + WebSocket + sync scheduler
 │   ├── PIM.Tui/               # Terminal.Gui client
+│   ├── PIM.Setup/             # Interactive configuration TUI
 │   └── PIM.SystemInfo/        # Power metrics, weather, clock
 ├── tests/
 │   ├── PIM.Core.Tests/
@@ -68,7 +70,7 @@ Parse `config.yaml` into strongly-typed C# records. The config file is the singl
 # config.example.yaml
 accounts:
   - id: "personal-imap"
-    type: imap                # imap | google | office365 | caldav
+    type: imap                # imap | google | office365 | caldav | eventkit
     display_name: "Personal"
     imap_host: "mail.example.com"
     imap_port: 993
@@ -81,17 +83,13 @@ accounts:
   - id: "work-google"
     type: google
     display_name: "Work (Google)"
-    client_id: "xxx.apps.googleusercontent.com"
-    client_secret: "GOCSPX-xxx"
-    # OAuth tokens stored in DB after auth flow
+    # Uses built-in OAuth credentials; client_id/client_secret are optional overrides
     calendars: []             # selected during setup from discovered calendars
 
   - id: "work-o365"
     type: office365
     display_name: "Work (O365)"
-    tenant_id: "xxxx-xxxx"
-    client_id: "xxxx-xxxx"
-    # OAuth tokens stored in DB after auth flow
+    # Uses built-in OAuth credentials; tenant_id/client_id are optional overrides
     calendars: []             # selected during setup from discovered calendars
 
   - id: "my-radicale"
@@ -103,6 +101,20 @@ accounts:
       - id: "personal"
         type: caldav
         url: "https://radicale.example.com/user/personal.ics"
+      - id: "busyfree"
+        type: caldav
+        url: "https://radicale.example.com/user/busyfree/"
+        freebusy_sink: true
+        # freebusy_ignore_all_day: true
+        # freebusy_title: "Busy"
+
+  - id: "mac-calendar"
+    type: eventkit
+    display_name: "Mac Calendar"
+    # eventkit_binary_path: "/usr/local/bin/eventkit-cli"  # optional; defaults to "eventkit-cli" on PATH
+    calendars:
+      - id: "95F7B68E-5453-448C-82E4-89C1685DF07C"
+        type: eventkit
 
 ui:
   timezone_primary: "America/New_York"
@@ -138,25 +150,35 @@ public sealed record PimConfig(
 
 public sealed record AccountConfig(
     string Id,
-    AccountType Type,          // enum: Imap, Google, Office365
+    AccountType Type,          // enum: Imap, Google, Office365, CalDav, EventKit
     string DisplayName,
     // IMAP-specific (nullable)
     string? ImapHost, int? ImapPort, bool? ImapTls,
     string? SmtpHost, int? SmtpPort,
     string? Username,
-    // Google-specific (nullable)
+    // Google-specific (nullable; built-in defaults when null)
     string? ClientId, string? ClientSecret,
-    // O365-specific (nullable)
+    // O365-specific (nullable; built-in defaults when null)
     string? TenantId,
-    List<CalendarSourceConfig>? Calendars
+    List<CalendarSourceConfig>? Calendars,
+    bool? IgnoreSslErrors = null,
+    string? CalDavUrl = null,
+    string? Color = null,
+    string? SenderName = null,
+    bool? SkipCertificateRevocationCheck = null,
+    string? EventKitBinaryPath = null
 );
 
-public enum AccountType { Imap, Google, Office365, CalDav }
+public enum AccountType { Imap, Google, Office365, CalDav, EventKit }
 
 public sealed record CalendarSourceConfig(
     string Id,
-    CalendarType Type,         // enum: CalDav, Google, Office365
-    string? Url
+    CalendarType Type,         // enum: CalDav, Google, Office365, EventKit
+    string? Url,
+    string? Color = null,
+    bool? FreebusySink = null,         // true → daemon writes an aggregated busy/free view into this calendar (see H.7)
+    bool? FreebusyIgnoreAllDay = null, // sink-only: exclude all-day events from this sink's aggregation
+    string? FreebusyTitle = null       // sink-only: title of each busy block; default "Busy"
 );
 ```
 
@@ -208,10 +230,13 @@ public sealed record CalendarEvent(
     string? Location,
     List<string> Invitees,
     string? RecurrenceRule,     // RRULE string or null
-    EventStatus Status          // enum: Confirmed, Tentative, Cancelled
+    EventStatus Status,         // enum: Confirmed, Tentative, Cancelled
+    Transparency Transparency = Transparency.Busy  // free/busy state; see H.7
 );
 
 public enum EventStatus { Confirmed, Tentative, Cancelled }
+
+public enum Transparency { Busy, Free }
 
 // --- Auth ---
 public sealed record OAuthToken(
@@ -227,7 +252,7 @@ public sealed record OAuthToken(
 Database is SQLite. The schema below is applied via migration files in `/sql/`.
 
 ```sql
--- sql/001_initial_schema.sql
+-- sql/001_initial_schema.sql (+ 004_add_transparency.sql)
 
 CREATE TABLE email_headers (
     message_id       TEXT PRIMARY KEY,
@@ -269,6 +294,7 @@ CREATE TABLE calendar_events (
     invitees         TEXT,       -- JSON array
     recurrence_rule  TEXT,
     status           TEXT NOT NULL DEFAULT 'Confirmed',
+    transparency     TEXT NOT NULL DEFAULT 'Busy',
     synced_at        TEXT NOT NULL
 );
 
@@ -295,6 +321,8 @@ CREATE TABLE sync_state (
     PRIMARY KEY (account_id, resource_type)
 );
 ```
+
+`004_add_transparency.sql` adds the `transparency` column shown above (default `'Busy'`); `005_freebusy_marker.sql` removes legacy `freebusy-sink:*` sync_state rows.
 
 ```sql
 -- sql/002_fts_indexes.sql
@@ -482,6 +510,7 @@ Implement `IMailProvider` and `ICalendarProvider` for Google accounts.
 #### C.2 Implementation Notes
 
 - **OAuth flow:** Use `GoogleAuthorizationCodeFlow`. Print the auth URL to stdout. Use a local loopback redirect (`http://127.0.0.1:{random_port}`) to capture the callback automatically. Store tokens via `IAuthRepository`.
+- **Credentials:** `DefaultCredentials.Google` provides embedded OAuth client credentials; `client_id`/`client_secret` in config are optional overrides.
 - **Delta sync (Mail):** Use Gmail API's `history.list` with `historyId` stored in `sync_state.sync_token`. On first sync, use `messages.list` with `after:{date}` query. After full sync, save the current history ID from `users.getProfile` (not stale per-message history IDs). If `history.list` returns 404 (NotFound) or 410 (Gone), fall back to full sync.
 - **Delta sync (Calendar):** Use Calendar API's `events.list` with `syncToken`. On first sync, use `timeMin`/`timeMax` parameters. When no calendars are configured (`allowedCalendarIds` is null or empty), skip sync entirely to avoid syncing unwanted auto-discovered calendars.
 - **All-day events:** Store dates with `TimeZoneInfo.Local.GetUtcOffset()` so midnight stays in the local timezone, not UTC.
@@ -516,6 +545,7 @@ Implement `IMailProvider` and `ICalendarProvider` for Office 365 accounts.
 #### D.2 Implementation Notes
 
 - **OAuth flow:** Use MSAL (`Microsoft.Identity.Client`) with device code flow (`AcquireTokenWithDeviceCode`). This prints a URL + code to stdout — ideal for a headless daemon.
+- **Credentials:** `DefaultCredentials.Office365` provides embedded OAuth client credentials; `tenant_id`/`client_id` in config are optional overrides.
 - **Delta sync (Mail):** Use Graph's `delta` endpoint for messages (`/me/mailFolders/inbox/messages/delta`). Store `deltaLink` in `sync_state.sync_token`.
 - **Delta sync (Calendar):** Use `/me/calendarView/delta`.
 - **Body fetch:** `GET /me/messages/{id}` with `$select=body`. Request `Prefer: outlook.body-content-type="text"` header to get plain text directly from Graph.
@@ -561,6 +591,35 @@ Implement `ICalendarProvider` for CalDAV servers (Radicale, etc.).
 - [ ] Recurring events (RRULE) are correctly parsed into `CalendarEvent` records.
 - [ ] `CreateEventAsync` and `UpdateEventAsync` produce valid iCalendar data accepted by the server.
 - [ ] `DeleteEventAsync` removes the event from the server.
+
+---
+
+### Module E2: `PIM.Sync.EventKit` — macOS EventKit Provider
+
+**Phase:** 2 (parallel with B, C, D, E)
+**Dependencies:** Module A
+**Owner:** 1 agent
+**External dependency:** `eventkit-cli` helper on `PATH` (macOS EventKit access via TCC)
+
+#### E2.1 Responsibilities
+
+Implement a read-only `ICalendarProvider` for macOS EventKit calendars. EventKit authorization lives in the macOS TCC layer for the helper binary; the provider probes `list-calendars` during authentication.
+
+#### E2.2 Implementation Notes
+
+- `EventKitCalendarProvider` shells out to `eventkit-cli` (`list-calendars`, `fetch-events`) and parses its JSON schema v1.
+- Sync re-fetches the full configured window on every tick; `eventkit-cli` has no ctag/etag equivalent, and deletes within the window are not detected yet.
+- Calendar IDs are configured explicitly; sync is skipped when no calendars are configured.
+- Read-only: `CreateEventAsync`, `UpdateEventAsync`, and `DeleteEventAsync` throw `NotSupportedException`. EventKit cannot be a free/busy sink.
+- `EventKitBinaryPath` config overrides the default `eventkit-cli` executable name.
+- Recurring/detached occurrences compose event IDs as `<id>@<occurrenceDate>`.
+- Transparency maps from EventKit `availability` (`free` → `Free`, otherwise `Busy`).
+
+#### E2.3 Acceptance Criteria
+
+- [ ] Lists configured EventKit calendars and syncs events for the configured window.
+- [ ] Title, notes, start/end, all-day, location, attendee emails, status, and transparency map to `CalendarEvent`.
+- [ ] Write operations fail with `NotSupportedException`.
 
 ---
 
@@ -765,6 +824,7 @@ Connect to `ws://127.0.0.1:9401/ws`. Server pushes JSON events:
   1. Call `IMailProvider.SyncMailAsync()` → upsert results to DB → push WebSocket event.
   2. Call `ICalendarProvider.SyncEventsAsync()` → upsert results to DB → push WebSocket event.
   3. Call `PurgeOlderThanAsync()` on repos to trim the buffer window.
+- After every account has synced, refresh each free/busy sink one time (see H.7).
 - Handle auth failures by logging an error and marking the account as offline (push `status.change`).
 - Handle network failures with retry (3 attempts with exponential backoff), then mark offline.
 
@@ -783,7 +843,38 @@ Connect to `ws://127.0.0.1:9401/ws`. Server pushes JSON events:
 - When an account goes offline, the REST API continues serving local data but returns `503` for write operations targeting that account.
 - The TUI reads the `status.change` WebSocket events to display `[OFFLINE]` indicators.
 
-#### H.7 Acceptance Criteria
+#### H.7 Free/Busy Sink
+
+A **sink** is a calendar flagged with `freebusy_sink: true` in config. The daemon writes an anonymized busy/free view, aggregated from every other calendar, into the sink. The sink can be a dedicated calendar or a shared one, for example a family calendar. The daemon never changes an event that it did not write.
+
+**Markers.** Each block that the daemon writes carries a marker. The marker value records the block boundaries as `yyyyMMddTHHmmssZ/yyyyMMddTHHmmssZ` in UTC.
+
+| Provider | Marker |
+|---|---|
+| Office 365 (Graph) | `transactionId` set to `kralnpim-fb:<marker>:<unique suffix>`. Outlook does not show it. Outlook.com group calendars drop extended properties from new events, but keep `transactionId`. Graph cannot filter on it, so the sink lists the window and filters on the client. |
+| Google | Private extended property `kralnpimFreeBusy`. |
+| CalDAV | Property `X-KRALNPIM-FREEBUSY`. The resource name starts with `kralnpim-fb-`. |
+
+EventKit is read-only and cannot be a sink. A provider that can hold a sink implements `IFreeBusySink`.
+
+**Sync.** Calendar sync drops every marked event, so a block is never a source and never appears in the TUI. A sink calendar is also synced, so its other events stay visible.
+
+On each sink refresh:
+
+1. **Window.** The window starts at local midnight today, in the primary timezone, and ends `buffer_months_forward` after now. Past blocks stay as they are.
+2. **Gather.** Read all events in the window across every account.
+3. **Filter.** Drop cancelled events, events on any sink calendar, and events whose `Transparency` is `Free`. A sink with `freebusy_ignore_all_day` also drops all-day events. Use it when birthday or holiday calendars mark their events busy at the source, where transparency cannot tell them apart.
+4. **Coalesce.** Sort the remaining intervals and merge them. Overlapping intervals combine. Intervals separated by a gap of 5 minutes or less join into one block. All-day events expand to full local days in the primary timezone. Block boundaries are whole UTC seconds.
+5. **List.** Read the marked events in the window from the sink calendar.
+6. **Reconcile.** Keep each marked event whose marker matches a needed block, whose times still equal the marker, and whose title matches `freebusy_title`. Delete every other marked event. This removes stale blocks, duplicates, blocks moved by hand, title changes and unreadable markers. Create each needed block that no kept event covers.
+
+A block is an opaque event with no reminder, no description, no location and no attendees. Its title is `freebusy_title`, or `"Busy"` when the option is absent.
+
+The sink calendar itself holds the state. A refresh that stops part-way leaves marked events behind, and the next refresh reconciles them. An unchanged sink costs one list request and no writes. A failure in one sink, including an HTTP timeout, does not stop the refresh of the other sinks.
+
+**Transparency source.** `CalendarEvent.Transparency` (`Busy`/`Free`) is populated by each provider's mapper from its native free/busy field — iCal `TRANSP` (CalDAV), Google `transparency`, Graph `showAs`, EventKit availability. Only an explicitly-free value maps to `Free`; anything else (opaque, tentative, out-of-office, unknown, or absent) maps to `Busy`.
+
+#### H.8 Acceptance Criteria
 
 - [ ] Daemon starts, runs migrations, completes auth flows, and begins syncing.
 - [ ] REST API returns correct data for all endpoints.
@@ -791,6 +882,7 @@ Connect to `ws://127.0.0.1:9401/ws`. Server pushes JSON events:
 - [ ] Sync scheduler runs at the configured interval without drift or memory leaks.
 - [ ] An account going offline is detected, logged, and communicated via WebSocket within 30 seconds.
 - [ ] Write operations return 503 when the target account is offline.
+- [ ] A free/busy sink reflects busy blocks from all source calendars, excludes free events, makes no writes when nothing changed, and never changes an unmarked event.
 
 ---
 
@@ -992,7 +1084,7 @@ Phase 1: Foundation                              [Module A]
    │      Core models, DB schema, config,
    │      provider interfaces, repository impl
    │
-Phase 2: Providers (parallel)                    [Modules B, C, D, E, G]
+Phase 2: Providers (parallel)                    [Modules B, C, D, E, E2, G]
    │      Each sync provider + system info
    │      Each can be tested independently
    │      with integration tests against

@@ -59,6 +59,44 @@ public class GraphCalendarMapperTests
     }
 
     [Fact]
+    public void ToCalendarEvent_ShowAsFree_MapsToFree()
+    {
+        var evt = new GraphEvent
+        {
+            Id = "evt-free",
+            Subject = "Working elsewhere marker",
+            ShowAs = Microsoft.Graph.Models.FreeBusyStatus.Free,
+            Start = new GraphDateTimeTimeZone { DateTime = "2024-06-15T10:00:00.0000000", TimeZone = "UTC" },
+            End = new GraphDateTimeTimeZone { DateTime = "2024-06-15T11:00:00.0000000", TimeZone = "UTC" },
+        };
+
+        var result = GraphCalendarMapper.ToCalendarEvent(evt, AccountId, CalendarId);
+
+        Assert.Equal(Transparency.Free, result.Transparency);
+    }
+
+    [Theory]
+    [InlineData(Microsoft.Graph.Models.FreeBusyStatus.Busy)]
+    [InlineData(Microsoft.Graph.Models.FreeBusyStatus.Tentative)]
+    [InlineData(Microsoft.Graph.Models.FreeBusyStatus.Oof)]
+    [InlineData(null)]
+    public void ToCalendarEvent_ShowAsNonFree_MapsToBusy(Microsoft.Graph.Models.FreeBusyStatus? showAs)
+    {
+        var evt = new GraphEvent
+        {
+            Id = "evt-busy",
+            Subject = "Meeting",
+            ShowAs = showAs,
+            Start = new GraphDateTimeTimeZone { DateTime = "2024-06-15T10:00:00.0000000", TimeZone = "UTC" },
+            End = new GraphDateTimeTimeZone { DateTime = "2024-06-15T11:00:00.0000000", TimeZone = "UTC" },
+        };
+
+        var result = GraphCalendarMapper.ToCalendarEvent(evt, AccountId, CalendarId);
+
+        Assert.Equal(Transparency.Busy, result.Transparency);
+    }
+
+    [Fact]
     public void ToCalendarEvent_AllDayEvent_MapsCorrectly()
     {
         var evt = new GraphEvent
@@ -1020,5 +1058,63 @@ public class GraphCalendarMapperTests
         Assert.Equal(original.IsAllDay, roundTripped.IsAllDay);
         Assert.Equal(original.Location, roundTripped.Location);
         Assert.Equal(original.Invitees, roundTripped.Invitees);
+    }
+
+    private static readonly BusyBlock FreeBusyBlock = new(
+        new DateTimeOffset(2026, 11, 9, 9, 0, 0, TimeSpan.Zero),
+        new DateTimeOffset(2026, 11, 9, 10, 0, 0, TimeSpan.Zero));
+
+    [Fact]
+    public void ToFreeBusyEvent_ThenToSinkBlock_RecoversMarkerAndTimes()
+    {
+        var evt = GraphCalendarMapper.ToFreeBusyEvent(FreeBusyBlock, "Jeff busy");
+        evt.Id = "o1";
+
+        var block = GraphCalendarMapper.ToSinkBlock(evt);
+
+        Assert.Equal("o1", block.EventId);
+        Assert.Equal(FreeBusyBlock, block.Marked);
+        Assert.Equal(FreeBusyBlock.Start, block.Start);
+        Assert.Equal(FreeBusyBlock.End, block.End);
+        Assert.Equal("Jeff busy", block.Title);
+    }
+
+    [Fact]
+    public void ToFreeBusyEvent_IsBusyWithTitleAndNoReminder()
+    {
+        var evt = GraphCalendarMapper.ToFreeBusyEvent(FreeBusyBlock, "Jeff busy");
+
+        Assert.Equal("Jeff busy", evt.Subject);
+        Assert.Equal(Microsoft.Graph.Models.FreeBusyStatus.Busy, evt.ShowAs);
+        Assert.False(evt.IsReminderOn);
+        Assert.Null(evt.Body);
+        Assert.Null(evt.Location);
+        Assert.Null(evt.Attendees);
+    }
+
+    [Fact]
+    public void ToFreeBusyEvent_TwoEventsForSameBlock_HaveDistinctTransactionIds()
+    {
+        // Graph rejects a second event with the same transactionId.
+        var a = GraphCalendarMapper.ToFreeBusyEvent(FreeBusyBlock, "Busy");
+        var b = GraphCalendarMapper.ToFreeBusyEvent(FreeBusyBlock, "Busy");
+
+        Assert.NotEqual(a.TransactionId, b.TransactionId);
+        Assert.Equal(GraphCalendarMapper.GetFreeBusyMarker(a), GraphCalendarMapper.GetFreeBusyMarker(b));
+    }
+
+    [Fact]
+    public void IsFreeBusyBlock_ForeignTransactionId_ReturnsFalse()
+    {
+        var evt = new GraphEvent { Id = "o1", Subject = "EVENT", TransactionId = "202F5BB43BD449EBA5E7F142EDA17890" };
+
+        Assert.False(GraphCalendarMapper.IsFreeBusyBlock(evt));
+        Assert.Null(GraphCalendarMapper.GetFreeBusyMarker(evt));
+    }
+
+    [Fact]
+    public void GetFreeBusyMarker_OrdinaryEvent_ReturnsNull()
+    {
+        Assert.Null(GraphCalendarMapper.GetFreeBusyMarker(new GraphEvent { Id = "o1", Subject = "EVENT" }));
     }
 }

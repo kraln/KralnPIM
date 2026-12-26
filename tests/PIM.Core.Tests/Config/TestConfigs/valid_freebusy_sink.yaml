@@ -11,6 +11,8 @@ accounts:
         type: caldav
         url: "https://radicale.example.com/user/planning.ics"
         freebusy_sink: true
+        freebusy_ignore_all_day: true
+        freebusy_title: "Jeff busy"
 
 ui:
   timezone_primary: "UTC"
