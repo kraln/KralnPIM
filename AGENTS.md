@@ -1,4 +1,4 @@
-# CLAUDE.md
+# AGENTS.md
 
 ## Build & Test
 
@@ -8,20 +8,6 @@ dotnet test PIM.slnx
 ```
 
 All code must compile with zero errors and zero warnings (except the known IL3050 AOT warning in PIM.Core/Config/ConfigLoader.cs from YamlDotNet reflection).
-
-## MR/PR Descriptions
-
-Use this three-part layout, separated by `--` lines. Do not include a changed-file list.
-
-```text
-current status/situation
---
-
-the issue/problem/conflict/desired activity
---
-
-what this changeset solves/improves/fixes
-```
 
 ## Project Conventions
 
@@ -94,5 +80,5 @@ what this changeset solves/improves/fixes
 - Terminal.Gui v2 ListView type-ahead search consumes letter keys in `OnKeyDown()` before `KeyDown` event fires — disable with `list.KeystrokeNavigator.Matcher = new NoTypeAheadMatcher()` (implements `ICollectionNavigatorMatcher`, returns `false` for `IsCompatibleKey`); `NoTypeAheadMatcher` defined in `PIM.Setup.Views` and `PIM.Tui` namespaces
 - Terminal.Gui v2 async UI updates: after `await`, continuations run on thread pool — must marshal back with `App?.Invoke(() => { ... })` before modifying UI state (ObservableCollections, Labels, etc.)
 - `ComboBox` is deprecated in Terminal.Gui v2 but still functional — produces warnings only
-- Terminal.Gui v2 `TextView` with `ReadOnly = true` does not render (content is invisible). Workaround: use `ReadOnly = false` with `CanFocus = false` to prevent user interaction. Confirmed in `sandbox/reader_test/`
+- Terminal.Gui v2 `TextView` with `ReadOnly = true` does not render (content is invisible). Workaround: use `ReadOnly = false` with `CanFocus = false` to prevent user interaction.
 - Terminal.Gui v2 emoji/wide char rendering: `AddStr` uses `GetColumns()` (wcwidth port) for cursor advancement, but many emoji have wrong width — VS16 (`\ufe0f`) suffix is never counted, and some supplementary plane chars (U+1F324–1F328, U+1F32B–1F32C, U+1F321) report cols=1 but render as 2. Only use emoji verified in `sandbox/emoji_test/`. Safe emoji (str.Length matches terminal display width): 🌅 `\U0001f305`, 🌇 `\U0001f307`, 🌞 `\U0001f31e`, ⛅ `\u26c5`, ☁ `\u2601` (no VS16!), ⛈ `\u26c8`, ❄ `\u2744` (no VS16!), 💧 `\U0001f4a7`, 🧊 `\U0001f9ca`, 🌈 `\U0001f308`, ⚡ `\u26a1`, 🌙 `\U0001f319`, ⚑ `\u2691`. Never use `\ufe0f` suffix.
