@@ -96,12 +96,14 @@ public static class ConfigSerializer
             Id = c.Id,
             Type = FormatCalendarType(c.Type),
             Url = c.Url,
+            Color = c.Color,
             FreebusySink = c.FreebusySink,
             FreebusyIgnoreAllDay = c.FreebusyIgnoreAllDay,
             FreebusyTitle = c.FreebusyTitle,
         }).ToList(),
         IgnoreSslErrors = account.IgnoreSslErrors,
         CalDavUrl = account.CalDavUrl,
+        Color = account.Color,
         SenderName = account.SenderName,
         SkipCertificateRevocationCheck = account.SkipCertificateRevocationCheck,
         EventKitBinaryPath = account.EventKitBinaryPath,
@@ -196,12 +198,15 @@ internal sealed class AccountDto
     public string? CalDavUrl { get; set; }
 
     [YamlMember(Order = 15)]
-    public string? SenderName { get; set; }
+    public string? Color { get; set; }
 
     [YamlMember(Order = 16)]
-    public bool? SkipCertificateRevocationCheck { get; set; }
+    public string? SenderName { get; set; }
 
     [YamlMember(Order = 17)]
+    public bool? SkipCertificateRevocationCheck { get; set; }
+
+    [YamlMember(Order = 18)]
     public string? EventKitBinaryPath { get; set; }
 }
 
@@ -217,12 +222,15 @@ internal sealed class CalendarDto
     public string? Url { get; set; }
 
     [YamlMember(Order = 3)]
-    public bool? FreebusySink { get; set; }
+    public string? Color { get; set; }
 
     [YamlMember(Order = 4)]
-    public bool? FreebusyIgnoreAllDay { get; set; }
+    public bool? FreebusySink { get; set; }
 
     [YamlMember(Order = 5)]
+    public bool? FreebusyIgnoreAllDay { get; set; }
+
+    [YamlMember(Order = 6)]
     public string? FreebusyTitle { get; set; }
 }
 

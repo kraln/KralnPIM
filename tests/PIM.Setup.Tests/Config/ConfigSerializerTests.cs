@@ -75,9 +75,11 @@ public class ConfigSerializerTests
                     [
                         new CalendarSourceConfig("home", CalendarType.CalDav, "https://cal.example.com/home.ics"),
                         new CalendarSourceConfig("busy", CalendarType.CalDav, "https://cal.example.com/busy.ics",
+                            Color: "#abcdef",
                             FreebusySink: true, FreebusyIgnoreAllDay: true, FreebusyTitle: "Jeff busy"),
                     ],
-                    IgnoreSslErrors: true),
+                    IgnoreSslErrors: true,
+                    Color: "#123456"),
             ],
             Ui: new UiConfig("America/New_York", "Europe/London"),
             System: new SystemConfig("40.7,-74.0", "open-meteo"),
@@ -126,6 +128,8 @@ public class ConfigSerializerTests
             Assert.True(caldav.Calendars[1].FreebusyIgnoreAllDay);
             Assert.Null(caldav.Calendars[0].FreebusyTitle);
             Assert.Equal("Jeff busy", caldav.Calendars[1].FreebusyTitle);
+            Assert.Equal("#abcdef", caldav.Calendars[1].Color);
+            Assert.Equal("#123456", caldav.Color);
             Assert.True(caldav.IgnoreSslErrors);
 
             // Settings
